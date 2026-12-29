@@ -1,0 +1,54 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-canvas: #1a1f36;
+  --color-surface: #222946;
+  --color-surface-elevated: #283052;
+  --color-inset: #131728;
+  --color-hairline: #313b61;
+  --color-ink: #e8edf5;
+  --color-ink-muted: #9aa6c4;
+  --color-accent: #38bdf8;
+  --color-nominal: #10b981;
+  --color-warning: #f59e0b;
+  --color-critical: #f43f5e;
+}
+
+@layer base {
+  html {
+    background-color: #1a1f36;
+    color: #e8edf5;
+    font-family: var(--font-sans);
+  }
+
+  body {
+    background-color: #1a1f36;
+    color: #e8edf5;
+    overflow-x: hidden;
+  }
+
+  /* Tabular numbers everywhere numeric telemetry appears */
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Precision dark scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #131728;
+}
+::-webkit-scrollbar-thumb {
+  background: #313b61;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #435082;
+}

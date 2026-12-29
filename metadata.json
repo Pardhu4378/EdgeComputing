@@ -1,0 +1,6 @@
+{
+  "name": "Industrial Edge Intelligence — Predictive Maintenance",
+  "description": "Edge-based intelligent predictive maintenance workbench for electric motor bearing vibration analysis, fault classification, MQTT bridge simulation, and edge-vs-cloud performance benchmarking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
