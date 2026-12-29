@@ -140,3 +140,23 @@ test('benchmark produces valid statistical summaries and repeated samples', () =
   assert.equal(summary.min, 10);
   assert.equal(summary.max, 40);
 });
+
+test('computeTimeDomainFeatures reports accurate variance and classifyLiveWindow returns 4-class shape', async () => {
+  const { classifyLiveWindow } = await import('./faultDetection');
+  const feats = computeTimeDomainFeatures([-1, 1, -1, 1]);
+  assert.ok(Math.abs(feats.variance - 1.0) < 1e-9, `Expected variance=1.0, got ${feats.variance}`);
+
+  const sig = generateVibrationSignal({
+    ...DEFAULT_SIGNAL_CONFIG,
+    condition: 'Normal',
+    seed: 202,
+  });
+  const { features } = extractFeatures(sig);
+  const live = classifyLiveWindow(features, 'naive-bayes');
+  assert.ok(
+    ['Normal', 'Inner Race Fault', 'Outer Race Fault', 'Rolling Element Fault'].includes(
+      live.predicted
+    )
+  );
+  assert.ok(live.edgeLatencyMs >= 0);
+});

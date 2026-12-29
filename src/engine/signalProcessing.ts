@@ -12,6 +12,7 @@ export function computeTimeDomainFeatures(samples: number[]): TimeDomainFeatures
   if (n === 0) {
     return {
       rms: 0,
+      variance: 0,
       mean: 0,
       std: 0,
       peakAbs: 0,
@@ -68,6 +69,7 @@ export function computeTimeDomainFeatures(samples: number[]): TimeDomainFeatures
 
   return {
     rms,
+    variance,
     mean,
     std,
     peakAbs,

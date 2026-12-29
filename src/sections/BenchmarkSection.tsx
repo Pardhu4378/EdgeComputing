@@ -11,18 +11,27 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Play } from 'lucide-react';
+import { Pause, Play } from 'lucide-react';
 import { BEARING_CONDITIONS } from '../engine/signalGenerator';
 import { KpiMetric } from '../components/KpiMetric';
 import type {
   BearingCondition,
   BenchmarkConfig,
   BenchmarkReport,
+  LiveStreamMetrics,
+  NetworkMode,
+  RollingWindowMetric,
 } from '../engine/types';
 
 interface BenchmarkSectionProps {
   config: BenchmarkConfig;
   report: BenchmarkReport | null;
+  rollingWindows: RollingWindowMetric[];
+  liveStats: LiveStreamMetrics;
+  isConnected: boolean;
+  isStreaming: boolean;
+  networkMode: NetworkMode;
+  onToggleStream: () => void;
   onChangeConfig: (next: BenchmarkConfig) => void;
   onRunBenchmark: () => void;
 }
@@ -30,9 +39,27 @@ interface BenchmarkSectionProps {
 export const BenchmarkSection: React.FC<BenchmarkSectionProps> = ({
   config,
   report,
+  rollingWindows,
+  liveStats,
+  isConnected,
+  isStreaming,
+  networkMode,
+  onToggleStream,
   onChangeConfig,
   onRunBenchmark,
 }) => {
+  const rollingChartData = useMemo(
+    () =>
+      rollingWindows.map((w) => ({
+        win: `#${w.windowId}`,
+        edgeMs: w.edgeLatencyMs,
+        cloudMs: w.networkMode === 'disconnected' ? null : w.cloudLatencyMs,
+        rawBytes: w.rawBytes,
+        edgeBytes: w.edgeBytes,
+      })),
+    [rollingWindows]
+  );
+
   const iterData = useMemo(() => {
     if (!report) return [];
     return report.samples.map((s) => ({
@@ -56,12 +83,105 @@ export const BenchmarkSection: React.FC<BenchmarkSectionProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Live Rolling Telemetry (Last 20 Windows) */}
+      <section className="rounded-lg border border-[#313b61] bg-[#222946] p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-[16px] font-semibold text-[#f1f5f9]">
+              Live Rolling Telemetry (Last 20 Windows)
+            </h2>
+            <p className="text-[12.5px] text-[#9aa6c4] mt-0.5">
+              Real-time Edge latency, modeled Cloud RTT, and Raw Cloud vs. Edge Feature payload bytes
+              as each window arrives.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={!isConnected}
+            onClick={onToggleStream}
+            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md border border-[#313b61] bg-[#283052] text-[#f1f5f9] text-[13px] font-semibold disabled:opacity-40 hover:border-[#38bdf8] transition-colors whitespace-nowrap cursor-pointer"
+          >
+            {isStreaming ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+            {isStreaming ? 'Pause Stream' : 'Start Stream'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <KpiMetric
+            label="Windows Processed"
+            value={liveStats.windowsProcessed.toLocaleString()}
+            subtext={`Network: ${networkMode}`}
+            tone="accent"
+          />
+          <KpiMetric
+            label="Avg Edge Latency"
+            value={liveStats.avgEdgeLatencyMs.toFixed(2)}
+            unit="ms"
+            subtext="Measured per window"
+            tone="accent"
+          />
+          <KpiMetric
+            label="Raw Cloud vs Edge Bytes"
+            value={`${liveStats.totalRawBytes.toLocaleString()} / ${liveStats.totalEdgeBytes.toLocaleString()}`}
+            unit="B"
+            subtext={`Last ${liveStats.lastRawBytes} B → ${liveStats.lastEdgeBytes} B`}
+          />
+          <KpiMetric
+            label="Bandwidth Reduction"
+            value={liveStats.bandwidthReductionPct.toFixed(1)}
+            unit="%"
+            subtext="Real serialized JSON ratio"
+            tone="nominal"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="rounded-md bg-[#131728] border border-[#313b61] p-3">
+            <div className="text-[12.5px] font-medium text-[#cbd5e1] mb-2">
+              Rolling Edge vs Cloud Latency (ms)
+            </div>
+            <div className="h-[220px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <LineChart data={rollingChartData} margin={{ top: 8, right: 12, left: 0, bottom: 8 }}>
+                  <CartesianGrid stroke="#252e4f" strokeDasharray="3 3" />
+                  <XAxis dataKey="win" stroke="#8d9ab8" tick={{ fill: '#8d9ab8', fontSize: 10.5, fontFamily: 'IBM Plex Mono' }} />
+                  <YAxis stroke="#8d9ab8" tick={{ fill: '#8d9ab8', fontSize: 10.5, fontFamily: 'IBM Plex Mono' }} width={44} />
+                  <Tooltip contentStyle={{ backgroundColor: '#161a2e', borderColor: '#313b61', fontSize: '12px', fontFamily: 'IBM Plex Mono' }} />
+                  <Legend wrapperStyle={{ fontSize: '11.5px' }} />
+                  <Line type="monotone" dataKey="edgeMs" name="Edge (ms)" stroke="#38bdf8" strokeWidth={2} dot={{ r: 2 }} isAnimationActive={false} />
+                  <Line type="monotone" dataKey="cloudMs" name="Cloud RTT (ms)" stroke="#f59e0b" strokeWidth={2} dot={{ r: 2 }} connectNulls={false} isAnimationActive={false} />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
+          <div className="rounded-md bg-[#131728] border border-[#313b61] p-3">
+            <div className="text-[12.5px] font-medium text-[#cbd5e1] mb-2">
+              Rolling Raw Cloud vs Edge Feature Bytes
+            </div>
+            <div className="h-[220px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={rollingChartData} margin={{ top: 8, right: 12, left: 0, bottom: 8 }}>
+                  <CartesianGrid stroke="#252e4f" strokeDasharray="3 3" />
+                  <XAxis dataKey="win" stroke="#8d9ab8" tick={{ fill: '#8d9ab8', fontSize: 10.5, fontFamily: 'IBM Plex Mono' }} />
+                  <YAxis stroke="#8d9ab8" tick={{ fill: '#8d9ab8', fontSize: 10.5, fontFamily: 'IBM Plex Mono' }} width={44} />
+                  <Tooltip contentStyle={{ backgroundColor: '#161a2e', borderColor: '#313b61', fontSize: '12px', fontFamily: 'IBM Plex Mono' }} />
+                  <Legend wrapperStyle={{ fontSize: '11.5px' }} />
+                  <Bar dataKey="rawBytes" name="Raw Cloud (B)" fill="#f43f5e" radius={[2, 2, 0, 0]} isAnimationActive={false} />
+                  <Bar dataKey="edgeBytes" name="Edge Feature (B)" fill="#38bdf8" radius={[2, 2, 0, 0]} isAnimationActive={false} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        </div>
+      </section>
+
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Benchmark Controls */}
         <section className="xl:col-span-4 rounded-lg border border-[#313b61] bg-[#222946] p-5 space-y-4">
           <div>
             <h2 className="text-[16px] font-semibold text-[#f1f5f9]">
-              Edge vs Simulated Cloud Experiment
+              Batch Edge vs Simulated Cloud Experiment
             </h2>
             <p className="text-[12.5px] text-[#9aa6c4] mt-0.5">
               Edge compute time is measured locally. Network RTT and cloud delay are explicitly

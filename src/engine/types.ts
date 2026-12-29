@@ -1,5 +1,11 @@
 export type BearingCondition = 'Normal' | 'Inner Race Fault' | 'Outer Race Fault';
 
+export type PredictedFaultClass = BearingCondition | 'Rolling Element Fault';
+
+export type LiveSourceType = 'serial' | 'websocket' | 'demo';
+
+export type NetworkMode = 'connected' | 'limited' | 'disconnected';
+
 export type NavSection =
   | 'overview'
   | 'dataset'
@@ -33,11 +39,16 @@ export interface GeneratedSignal {
     bpfi: number; // ball pass frequency inner race (Hz)
     bpfo: number; // ball pass frequency outer race (Hz)
   };
-  source: 'synthetic-cwru-inspired' | 'serial-hardware' | 'synthetic-sensor-fallback';
+  source:
+    | 'synthetic-cwru-inspired'
+    | 'serial-hardware'
+    | 'websocket-stream'
+    | 'synthetic-sensor-fallback';
 }
 
 export interface TimeDomainFeatures {
   rms: number;
+  variance: number;
   mean: number;
   std: number;
   peakAbs: number;
@@ -90,6 +101,48 @@ export interface ClassificationResult {
   rationale: string[];
   severityLevel: 'Nominal' | 'Warning' | 'Critical';
   edgeLatencyMs: number;
+}
+
+export interface LiveClassificationResult {
+  predicted: PredictedFaultClass;
+  baseCondition: BearingCondition;
+  model: ClassifierType;
+  probabilities: Record<BearingCondition, number> | null;
+  rationale: string[];
+  severityLevel: 'Nominal' | 'Warning' | 'Critical';
+  edgeLatencyMs: number;
+}
+
+export interface SessionLogEntry {
+  timestamp: string;
+  source: LiveSourceType;
+  window_id: number;
+  raw_bytes: number;
+  edge_bytes: number;
+  edge_latency_ms: number;
+  cloud_rtt_ms: number;
+  predicted_class: PredictedFaultClass;
+  network_mode: NetworkMode;
+  rms: number;
+  variance: number;
+  peak: number;
+  dominant_freq_hz: number;
+}
+
+export interface RollingWindowMetric {
+  windowId: number;
+  timestamp: string;
+  edgeLatencyMs: number;
+  cloudLatencyMs: number;
+  rawBytes: number;
+  edgeBytes: number;
+  rms: number;
+  variance: number;
+  peak: number;
+  dominantFreqHz: number;
+  predictedClass: PredictedFaultClass;
+  networkMode: NetworkMode;
+  queuedOffline: boolean;
 }
 
 export interface EvaluationMetrics {
@@ -212,4 +265,14 @@ export interface DatasetRecord {
   dominantFreq: number;
   sampleCount: number;
   timestamp: string;
+}
+
+export interface LiveStreamMetrics {
+  windowsProcessed: number;
+  avgEdgeLatencyMs: number;
+  totalRawBytes: number;
+  totalEdgeBytes: number;
+  lastRawBytes: number;
+  lastEdgeBytes: number;
+  bandwidthReductionPct: number;
 }

@@ -205,6 +205,59 @@ export function classifyBearingCondition(
 }
 
 /**
+ * Classifies live incoming vibration windows into 4 industrial fault classes:
+ * Normal, Inner Race Fault, Outer Race Fault, or Rolling Element Fault.
+ * Driven strictly by real computed RMS, Variance, Peak, Kurtosis, Crest Factor,
+ * and FFT spectral band ratios—never hardcoded outputs.
+ */
+export function classifyLiveWindow(
+  features: ExtractedFeatures,
+  modelType: ClassifierType = 'naive-bayes'
+): import('./types').LiveClassificationResult {
+  const base = classifyBearingCondition(features, modelType);
+  const { rms, variance, peakAbs, pearsonKurtosis, crestFactor } = features.timeDomain;
+  const { midBandEnergy, lowBandEnergy, highBandEnergy, dominantFreq } =
+    features.frequencyDomain;
+  const totalBand = Math.max(1e-9, lowBandEnergy + midBandEnergy + highBandEnergy);
+  const midRatio = midBandEnergy / totalBand;
+
+  // Detect ball/rolling-element spall signatures: sharp sporadic impacts (high
+  // kurtosis & crest factor) accompanied by dominant mid-frequency energy rather
+  // than stationary outer-race harmonics or high-frequency inner-race resonance.
+  const isRollingElementSignature =
+    base.predicted !== 'Normal' &&
+    rms >= 0.28 &&
+    pearsonKurtosis >= 5.2 &&
+    crestFactor >= 3.6 &&
+    crestFactor < 4.5 &&
+    midRatio >= 0.42;
+
+  if (isRollingElementSignature) {
+    return {
+      predicted: 'Rolling Element Fault',
+      baseCondition: base.predicted,
+      model: base.model,
+      probabilities: base.probabilities,
+      rationale: [
+        `Elevated mid-band energy (${(midRatio * 100).toFixed(1)}% in 0.5–2 kHz) with intermittent spall impacts (Kurtosis=${pearsonKurtosis.toFixed(2)}, CF=${crestFactor.toFixed(2)}, Variance=${variance.toFixed(4)} g², Peak=${peakAbs.toFixed(3)} g, f_dom=${dominantFreq.toFixed(1)} Hz) indicates a Rolling Element Fault.`,
+      ],
+      severityLevel: 'Warning',
+      edgeLatencyMs: base.edgeLatencyMs,
+    };
+  }
+
+  return {
+    predicted: base.predicted,
+    baseCondition: base.predicted,
+    model: base.model,
+    probabilities: base.probabilities,
+    rationale: base.rationale,
+    severityLevel: base.severityLevel,
+    edgeLatencyMs: base.edgeLatencyMs,
+  };
+}
+
+/**
  * Evaluates the chosen classifier using strictly separate training and testing
  * synthetic waveform batches (no overlapping windows / zero data leakage).
  */

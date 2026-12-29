@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CartesianGrid,
   Line,
@@ -8,202 +8,252 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Pause, Play, Plug, Unplug } from 'lucide-react';
-import { BEARING_CONDITIONS, generateVibrationSignal } from '../engine/signalGenerator';
+import { Pause, Play, Radio, Unplug, Usb, Wifi } from 'lucide-react';
+import { BEARING_CONDITIONS } from '../engine/signalGenerator';
 import { computeTimeDomainFeatures } from '../engine/signalProcessing';
-import type { BearingCondition } from '../engine/types';
+import { conditionColor } from '../engine/format';
+import type {
+  BearingCondition,
+  LiveSourceType,
+  PredictedFaultClass,
+} from '../engine/types';
 
 interface SensorAcquisitionSectionProps {
-  onLog: (level: 'INFO' | 'WARN' | 'ERROR', service: string, message: string) => void;
+  sourceType: LiveSourceType;
+  isConnected: boolean;
+  isStreaming: boolean;
+  baudRate: number;
+  wsUrl: string;
+  portLabel: string;
+  connectionError: string | null;
+  packetsReceived: number;
+  lastPacketAtMs: number | null;
+  demoCondition: BearingCondition;
+  ringSamples: number[];
+  activeFault: PredictedFaultClass;
+  onChangeBaudRate: (baud: number) => void;
+  onChangeWsUrl: (url: string) => void;
+  onChangeDemoCondition: (cond: BearingCondition) => void;
+  onConnectSerial: () => void;
+  onConnectWebSocket: (url?: string) => void;
+  onEnableDemoFallback: () => void;
+  onDisconnect: () => void;
+  onToggleStream: () => void;
 }
 
 const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400];
 
 export const SensorAcquisitionSection: React.FC<SensorAcquisitionSectionProps> = ({
-  onLog,
+  sourceType,
+  isConnected,
+  isStreaming,
+  baudRate,
+  wsUrl,
+  portLabel,
+  connectionError,
+  packetsReceived,
+  lastPacketAtMs,
+  demoCondition,
+  ringSamples,
+  activeFault,
+  onChangeBaudRate,
+  onChangeWsUrl,
+  onChangeDemoCondition,
+  onConnectSerial,
+  onConnectWebSocket,
+  onEnableDemoFallback,
+  onDisconnect,
+  onToggleStream,
 }) => {
-  const [sourceMode, setSourceMode] = useState<'synthetic' | 'serial'>('synthetic');
-  const [selectedPortLabel, setSelectedPortLabel] = useState<string>('AUTO-FALLBACK (Synthetic)');
-  const [baudRate, setBaudRate] = useState<number>(115200);
-  const [connected, setConnected] = useState<boolean>(true);
-  const [streaming, setStreaming] = useState<boolean>(false);
-  const [simCondition, setSimCondition] = useState<BearingCondition>('Normal');
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [samples, setSamples] = useState<{ idx: number; val: number }[]>(() => {
-    const init = generateVibrationSignal({
-      condition: 'Normal',
-      samplingRate: 4096,
-      duration: 0.05,
-      noiseLevel: 0.05,
-      shaftRpm: 1750,
-      seed: 100,
-      severity: 1.0,
-    });
-    return init.amplitude.slice(0, 180).map((v, i) => ({ idx: i, val: Number(v.toFixed(4)) }));
-  });
-  const [framesRead, setFramesRead] = useState<number>(0);
-  const tickRef = useRef<number>(101);
-  const portRef = useRef<{ close?: () => Promise<void> } | null>(null);
-
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const webSerialSupported =
     typeof navigator !== 'undefined' && 'serial' in navigator;
 
   useEffect(() => {
-    if (!streaming || !connected) return;
-    const timer = window.setInterval(() => {
-      const seed = tickRef.current++;
-      const chunk = generateVibrationSignal(
-        {
-          condition: simCondition,
-          samplingRate: 4096,
-          duration: 0.05,
-          noiseLevel: 0.06,
-          shaftRpm: 1750,
-          seed,
-          severity: 1.0,
-        },
-        'synthetic-sensor-fallback'
-      );
-      const nextSlice = chunk.amplitude.slice(0, 24);
-      setSamples((prev) => {
-        const startIdx = prev.length > 0 ? prev[prev.length - 1].idx + 1 : 0;
-        const appended = nextSlice.map((v, i) => ({
-          idx: startIdx + i,
-          val: Number(v.toFixed(4)),
-        }));
-        return [...prev, ...appended].slice(-200);
-      });
-      setFramesRead((c) => c + 1);
-    }, 180);
+    const timer = window.setInterval(() => setNowMs(Date.now()), 200);
     return () => window.clearInterval(timer);
-  }, [streaming, connected, simCondition]);
+  }, []);
 
-  const handleConnect = async () => {
-    setErrorMsg(null);
-    if (sourceMode === 'serial') {
-      if (!webSerialSupported) {
-        const msg =
-          'Web Serial API is unavailable in this browser context. Switched automatically to Synthetic Sensor Fallback.';
-        setErrorMsg(msg);
-        setSourceMode('synthetic');
-        setSelectedPortLabel('AUTO-FALLBACK (Synthetic)');
-        setConnected(true);
-        onLog('WARN', 'DataAcquisition', msg);
-        return;
-      }
-      try {
-        const nav = navigator as unknown as {
-          serial: { requestPort: () => Promise<{ open: (o: { baudRate: number }) => Promise<void>; close: () => Promise<void> }> };
-        };
-        const port = await nav.serial.requestPort();
-        await port.open({ baudRate });
-        portRef.current = port;
-        setSelectedPortLabel(`USB Serial @ ${baudRate}`);
-        setConnected(true);
-        onLog('INFO', 'DataAcquisition', `Serial port opened at ${baudRate} baud.`);
-      } catch (err) {
-        const detail = err instanceof Error ? err.message : 'No device selected';
-        const msg = `Serial connection failed (${detail}). Fallback mode remains available so acquisition will not crash.`;
-        setErrorMsg(msg);
-        setConnected(false);
-        onLog('WARN', 'DataAcquisition', msg);
-      }
-    } else {
-      setSelectedPortLabel('AUTO-FALLBACK (Synthetic)');
-      setConnected(true);
-      onLog('INFO', 'DataAcquisition', 'Connected to synthetic sensor fallback stream.');
-    }
-  };
+  const lastPacketAgoMs =
+    lastPacketAtMs !== null ? Math.max(0, nowMs - lastPacketAtMs) : null;
 
-  const handleDisconnect = async () => {
-    setStreaming(false);
-    if (portRef.current?.close) {
-      try {
-        await portRef.current.close();
-      } catch {
-        // Ignore close error on disconnected hardware
-      }
-      portRef.current = null;
-    }
-    setConnected(false);
-    onLog('INFO', 'DataAcquisition', 'Acquisition channel disconnected.');
-  };
+  const chartData = ringSamples.map((val, i) => ({
+    idx: i,
+    val: Number(val.toFixed(4)),
+  }));
 
-  const liveFeatures = computeTimeDomainFeatures(samples.map((s) => s.val));
+  const liveFeatures = computeTimeDomainFeatures(ringSamples);
+  const cc = conditionColor(activeFault);
+
+  const sourceLabel =
+    sourceType === 'serial'
+      ? 'Hardware Serial'
+      : sourceType === 'websocket'
+      ? 'WebSocket'
+      : 'Demo Fallback';
 
   return (
     <div className="space-y-6">
+      {/* Live Status Indicator Bar */}
+      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="rounded-lg border border-[#313b61] bg-[#222946] p-4">
+          <div className="text-[11.5px] font-medium text-[#9aa6c4]">Source</div>
+          <div className="mt-1 text-[17px] font-semibold text-[#f1f5f9]">
+            {sourceLabel}
+          </div>
+          <div className="mt-0.5 text-[11px] font-mono text-[#38bdf8] truncate">
+            {portLabel}
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-[#313b61] bg-[#222946] p-4">
+          <div className="text-[11.5px] font-medium text-[#9aa6c4]">Connection Status</div>
+          <div
+            className={`mt-1 text-[17px] font-semibold ${
+              isConnected
+                ? isStreaming
+                  ? 'text-[#34d399]'
+                  : 'text-[#38bdf8]'
+                : 'text-[#fb7185]'
+            }`}
+          >
+            {isConnected
+              ? isStreaming
+                ? 'Connected (Live)'
+                : 'Connected (Paused)'
+              : 'Disconnected'}
+          </div>
+          <div className="mt-0.5 text-[11px] font-mono text-[#9aa6c4]">
+            {sourceType === 'demo' ? 'Synthetic Demo Mode' : 'Real Hardware Stream'}
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-[#313b61] bg-[#222946] p-4">
+          <div className="text-[11.5px] font-medium text-[#9aa6c4]">Packets Received</div>
+          <div className="mt-1 text-[20px] font-mono font-bold tabular-nums text-[#f1f5f9]">
+            {packetsReceived.toLocaleString()}
+          </div>
+          <div className="mt-0.5 text-[11px] font-mono text-[#9aa6c4]">
+            Ring buffer: {ringSamples.length} / 256 samples
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-[#313b61] bg-[#222946] p-4">
+          <div className="text-[11.5px] font-medium text-[#9aa6c4]">Last Packet Timestamp</div>
+          <div className="mt-1 text-[20px] font-mono font-bold tabular-nums text-[#38bdf8]">
+            {lastPacketAgoMs !== null ? `${lastPacketAgoMs} ms ago` : '—'}
+          </div>
+          <div className="mt-0.5 text-[11px] font-mono text-[#9aa6c4]">
+            {lastPacketAtMs !== null
+              ? new Date(lastPacketAtMs).toLocaleTimeString()
+              : 'Awaiting packet'}
+          </div>
+        </div>
+      </section>
+
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        <section className="xl:col-span-4 rounded-lg border border-[#313b61] bg-[#222946] p-5 space-y-4">
+        <section className="xl:col-span-4 rounded-lg border border-[#313b61] bg-[#222946] p-5 space-y-5">
           <div>
             <h2 className="text-[16px] font-semibold text-[#f1f5f9]">
-              Sensor &amp; Serial Interface
+              Live Hardware &amp; Data Ingestion
             </h2>
             <p className="text-[12.5px] text-[#9aa6c4] mt-0.5">
-              Connects to Arduino-compatible USB serial when available, or uses synthetic fallback.
+              Stream real vibration readings from Arduino/ESP32 USB Serial or a local Python CWRU
+              12 kHz WebSocket server.
             </p>
           </div>
 
-          <div className="space-y-3">
-            <div>
-              <label htmlFor="sa-mode" className="block text-[12px] font-medium text-[#cbd5e1] mb-1.5">
-                Acquisition Mode
-              </label>
+          {/* 1. Arduino USB Serial */}
+          <div className="rounded-md border border-[#313b61] bg-[#1a1f36] p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12.5px] font-semibold text-[#f1f5f9] flex items-center gap-1.5">
+                <Usb className="h-3.5 w-3.5 text-[#38bdf8]" />
+                USB Serial (Arduino / ESP32)
+              </span>
               <select
-                id="sa-mode"
-                value={sourceMode}
-                onChange={(e) => {
-                  setSourceMode(e.target.value as 'synthetic' | 'serial');
-                  setErrorMsg(null);
-                }}
-                className="w-full rounded-md border border-[#313b61] bg-[#131728] px-3 py-2 text-[13px] text-[#f1f5f9] focus:border-[#38bdf8] focus:outline-none"
+                aria-label="Serial baud rate"
+                value={baudRate}
+                onChange={(e) => onChangeBaudRate(Number(e.target.value))}
+                className="rounded border border-[#313b61] bg-[#131728] px-2 py-1 text-[11.5px] font-mono tabular-nums text-[#f1f5f9]"
               >
-                <option value="synthetic">Synthetic Sensor Fallback (No Hardware)</option>
-                <option value="serial">Arduino USB Serial (Web Serial API)</option>
+                {BAUD_RATES.map((b) => (
+                  <option key={b} value={b}>
+                    {b} baud
+                  </option>
+                ))}
               </select>
             </div>
+            <button
+              type="button"
+              onClick={onConnectSerial}
+              className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-md bg-[#38bdf8] text-[#0c1220] text-[13px] font-semibold hover:bg-[#7dd3fc] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Usb className="h-4 w-4" />
+              Connect Arduino (USB Serial)
+            </button>
+            <p className="text-[11px] text-[#8d9ab8] leading-snug">
+              {webSerialSupported
+                ? 'Reads newline-separated float acceleration values at 115200 baud via Web Serial API.'
+                : 'Requires Chrome or Edge over HTTPS/localhost for direct COM port access.'}
+            </p>
+          </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label htmlFor="sa-port" className="block text-[12px] font-medium text-[#cbd5e1] mb-1.5">
-                  Serial Port
-                </label>
-                <input
-                  id="sa-port"
-                  type="text"
-                  readOnly
-                  value={selectedPortLabel}
-                  className="w-full rounded-md border border-[#313b61] bg-[#131728] px-3 py-2 text-[12px] font-mono text-[#9aa6c4] truncate"
-                />
-              </div>
-              <div>
-                <label htmlFor="sa-baud" className="block text-[12px] font-medium text-[#cbd5e1] mb-1.5">
-                  Baud Rate
-                </label>
-                <select
-                  id="sa-baud"
-                  value={baudRate}
-                  onChange={(e) => setBaudRate(Number(e.target.value))}
-                  className="w-full rounded-md border border-[#313b61] bg-[#131728] px-3 py-2 text-[13px] font-mono tabular-nums text-[#f1f5f9] focus:border-[#38bdf8] focus:outline-none"
-                >
-                  {BAUD_RATES.map((b) => (
-                    <option key={b} value={b}>
-                      {b}
-                    </option>
-                  ))}
-                </select>
-              </div>
+          {/* 2. Python WebSocket */}
+          <div className="rounded-md border border-[#313b61] bg-[#1a1f36] p-3.5 space-y-3">
+            <div className="text-[12.5px] font-semibold text-[#f1f5f9] flex items-center gap-1.5">
+              <Wifi className="h-3.5 w-3.5 text-[#34d399]" />
+              Python WebSocket (CWRU 12 kHz)
             </div>
+            <input
+              type="text"
+              aria-label="Python WebSocket URL"
+              value={wsUrl}
+              onChange={(e) => onChangeWsUrl(e.target.value)}
+              placeholder="ws://localhost:8765"
+              className="w-full rounded-md border border-[#313b61] bg-[#131728] px-3 py-2 text-[12.5px] font-mono text-[#f1f5f9] focus:border-[#38bdf8] focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => onConnectWebSocket(wsUrl)}
+              className="w-full inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-md border border-[#10b981]/50 bg-[#10b981]/15 text-[#34d399] text-[13px] font-semibold hover:bg-[#10b981]/25 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Wifi className="h-4 w-4" />
+              Connect Python WebSocket
+            </button>
+            <p className="text-[11px] text-[#8d9ab8] leading-snug">
+              Accepts JSON float arrays (<code>[0.12, ...]</code>),{' '}
+              <code>{`{ samples, fs }`}</code>, or newline floats from your local script.
+            </p>
+          </div>
 
+          {/* 3. Demo Simulation Fallback Toggle */}
+          <div className="rounded-md border border-[#313b61] bg-[#1a1f36] p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12.5px] font-semibold text-[#f1f5f9] flex items-center gap-1.5">
+                <Radio className="h-3.5 w-3.5 text-[#fbbf24]" />
+                Demo Simulation Fallback
+              </span>
+              <button
+                type="button"
+                onClick={onEnableDemoFallback}
+                className={`px-2.5 py-1 rounded text-[11.5px] font-semibold border transition-colors whitespace-nowrap cursor-pointer ${
+                  sourceType === 'demo' && isConnected
+                    ? 'border-[#f59e0b]/60 bg-[#f59e0b]/20 text-[#fde68a]'
+                    : 'border-[#313b61] bg-[#131728] text-[#cbd5e1] hover:border-[#f59e0b]/60'
+                }`}
+              >
+                {sourceType === 'demo' && isConnected ? 'Active' : 'Use Fallback'}
+              </button>
+            </div>
             <div>
-              <label htmlFor="sa-cond" className="block text-[12px] font-medium text-[#cbd5e1] mb-1.5">
+              <label htmlFor="sa-cond" className="block text-[11.5px] text-[#9aa6c4] mb-1">
                 Fallback Signal Condition
               </label>
               <select
                 id="sa-cond"
-                value={simCondition}
-                onChange={(e) => setSimCondition(e.target.value as BearingCondition)}
-                className="w-full rounded-md border border-[#313b61] bg-[#131728] px-3 py-2 text-[13px] text-[#f1f5f9] focus:border-[#38bdf8] focus:outline-none"
+                value={demoCondition}
+                onChange={(e) => onChangeDemoCondition(e.target.value as BearingCondition)}
+                className="w-full rounded-md border border-[#313b61] bg-[#131728] px-3 py-1.5 text-[12.5px] text-[#f1f5f9]"
               >
                 {BEARING_CONDITIONS.map((c) => (
                   <option key={c} value={c}>
@@ -214,104 +264,103 @@ export const SensorAcquisitionSection: React.FC<SensorAcquisitionSectionProps> =
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-2.5 pt-1">
-            {!connected ? (
-              <button
-                type="button"
-                onClick={handleConnect}
-                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md bg-[#38bdf8] text-[#0c1220] text-[13px] font-semibold hover:bg-[#7dd3fc] transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <Plug className="h-4 w-4" />
-                Connect
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleDisconnect}
-                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md border border-[#313b61] bg-[#1a1f36] text-[#e8edf5] text-[13px] font-medium hover:border-[#f43f5e]/60 transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <Unplug className="h-4 w-4" />
-                Disconnect
-              </button>
-            )}
-
+          {/* Stream Controls */}
+          <div className="flex gap-2.5">
             <button
               type="button"
-              disabled={!connected}
-              onClick={() => {
-                setStreaming((s) => !s);
-                onLog(
-                  'INFO',
-                  'DataAcquisition',
-                  !streaming ? 'Started live acquisition stream.' : 'Paused live acquisition stream.'
-                );
-              }}
-              className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md border border-[#313b61] bg-[#283052] text-[#f1f5f9] text-[13px] font-semibold disabled:opacity-40 hover:border-[#38bdf8] transition-colors whitespace-nowrap cursor-pointer"
+              disabled={!isConnected}
+              onClick={onToggleStream}
+              className="flex-1 inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-md border border-[#313b61] bg-[#283052] text-[#f1f5f9] text-[13px] font-semibold disabled:opacity-40 hover:border-[#38bdf8] transition-colors whitespace-nowrap cursor-pointer"
             >
-              {streaming ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
-              {streaming ? 'Stop Stream' : 'Start Stream'}
+              {isStreaming ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+              {isStreaming ? 'Pause Stream' : 'Start Stream'}
+            </button>
+            <button
+              type="button"
+              disabled={!isConnected}
+              onClick={onDisconnect}
+              className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-md border border-[#313b61] bg-[#1a1f36] text-[#e8edf5] text-[13px] font-medium disabled:opacity-40 hover:border-[#f43f5e]/60 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Unplug className="h-4 w-4" />
+              Disconnect
             </button>
           </div>
 
-          {errorMsg && (
+          {connectionError && (
             <div className="rounded-md border border-[#f59e0b]/40 bg-[#f59e0b]/10 p-3 text-[12px] text-[#fde68a] leading-relaxed">
-              {errorMsg}
+              {connectionError}
             </div>
           )}
-
-          <div className="border-t border-[#313b61] pt-3 space-y-1.5 text-[12px] font-mono tabular-nums text-[#9aa6c4]">
-            <div className="flex justify-between">
-              <span>Status</span>
-              <span className={connected ? (streaming ? 'text-[#34d399]' : 'text-[#38bdf8]') : 'text-[#fbbf24]'}>
-                {connected ? (streaming ? 'Streaming' : 'Connected (Idle)') : 'Disconnected'}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span>Circular buffer size</span>
-              <span className="text-[#f1f5f9]">200 samples</span>
-            </div>
-            <div className="flex justify-between">
-              <span>Frames acquired</span>
-              <span className="text-[#f1f5f9]">{framesRead}</span>
-            </div>
-          </div>
         </section>
 
         <section className="xl:col-span-8 rounded-lg border border-[#313b61] bg-[#222946] p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-[15.5px] font-semibold text-[#f1f5f9]">
-                Live Incoming Sensor Stream ({sourceMode === 'synthetic' ? 'Synthetic Fallback' : 'Serial Hardware'})
+                Live 256-Sample Ring Buffer ({sourceLabel})
               </h3>
               <p className="text-[12px] text-[#9aa6c4] mt-0.5">
-                Validates numeric frames and retains the latest 200 samples inside a fixed-size circular ring buffer.
+                Continuously updated from incoming frames across tabs without interrupting active
+                serial or WebSocket streams.
               </p>
             </div>
-            <span className="font-mono tabular-nums text-[12px] text-[#38bdf8]">
-              RMS {liveFeatures.rms.toFixed(3)} g · Kurt {liveFeatures.pearsonKurtosis.toFixed(2)}
+            <span className={`font-mono tabular-nums text-[12px] font-semibold ${cc.text}`}>
+              {activeFault} · RMS {liveFeatures.rms.toFixed(3)} g · Var {liveFeatures.variance.toFixed(4)}
             </span>
           </div>
 
-          <div className="h-[320px] w-full rounded-md bg-[#131728] border border-[#313b61] p-2">
+          <div className="h-[340px] w-full rounded-md bg-[#131728] border border-[#313b61] p-2">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={samples} margin={{ top: 10, right: 12, left: 0, bottom: 8 }}>
+              <LineChart data={chartData} margin={{ top: 10, right: 12, left: 0, bottom: 8 }}>
                 <CartesianGrid stroke="#252e4f" strokeDasharray="3 3" />
-                <XAxis dataKey="idx" stroke="#8d9ab8" tick={{ fill: '#8d9ab8', fontSize: 11, fontFamily: 'IBM Plex Mono' }} />
-                <YAxis domain={[-2.5, 2.5]} stroke="#8d9ab8" tick={{ fill: '#8d9ab8', fontSize: 11, fontFamily: 'IBM Plex Mono' }} width={46} />
+                <XAxis
+                  dataKey="idx"
+                  type="number"
+                  domain={[0, Math.max(1, ringSamples.length - 1)]}
+                  tickCount={7}
+                  stroke="#8d9ab8"
+                  tick={{ fill: '#8d9ab8', fontSize: 11, fontFamily: 'IBM Plex Mono' }}
+                />
+                <YAxis
+                  stroke="#8d9ab8"
+                  tick={{ fill: '#8d9ab8', fontSize: 11, fontFamily: 'IBM Plex Mono' }}
+                  width={48}
+                />
                 <Tooltip
-                  contentStyle={{ backgroundColor: '#161a2e', borderColor: '#313b61', fontSize: '12px', fontFamily: 'IBM Plex Mono' }}
+                  contentStyle={{
+                    backgroundColor: '#161a2e',
+                    borderColor: '#313b61',
+                    fontSize: '12px',
+                    fontFamily: 'IBM Plex Mono',
+                  }}
                 />
                 <Line
                   type="monotone"
                   dataKey="val"
                   name="Accel (g)"
-                  stroke={simCondition === 'Normal' ? '#10b981' : simCondition === 'Outer Race Fault' ? '#f59e0b' : '#f43f5e'}
+                  stroke={cc.hex}
                   strokeWidth={1.6}
                   dot={false}
                   isAnimationActive={false}
                 />
               </LineChart>
             </ResponsiveContainer>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
+            {[
+              ['RMS', `${liveFeatures.rms.toFixed(4)} g`],
+              ['Variance', `${liveFeatures.variance.toFixed(5)} g²`],
+              ['Peak |x|', `${liveFeatures.peakAbs.toFixed(4)} g`],
+              ['Kurtosis (Pearson)', liveFeatures.pearsonKurtosis.toFixed(3)],
+            ].map(([label, val]) => (
+              <div key={label} className="rounded-md bg-[#131728] border border-[#313b61] p-3">
+                <div className="text-[11px] text-[#9aa6c4]">{label}</div>
+                <div className="mt-0.5 font-mono tabular-nums text-[15px] font-semibold text-[#f1f5f9]">
+                  {val}
+                </div>
+              </div>
+            ))}
           </div>
         </section>
       </div>

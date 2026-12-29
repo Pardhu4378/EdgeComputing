@@ -1,4 +1,4 @@
-import type { BearingCondition } from './types';
+import type { PredictedFaultClass } from './types';
 
 export function downloadTextFile(
   filename: string,
@@ -43,13 +43,14 @@ export function rowsToCsv<T extends Record<string, unknown>>(rows: T[]): string 
   ].join('\n');
 }
 
-export function conditionShortCode(condition: BearingCondition): string {
+export function conditionShortCode(condition: PredictedFaultClass): string {
   if (condition === 'Inner Race Fault') return 'IRF';
   if (condition === 'Outer Race Fault') return 'ORF';
+  if (condition === 'Rolling Element Fault') return 'REF';
   return 'Normal';
 }
 
-export function conditionColor(condition: BearingCondition): {
+export function conditionColor(condition: PredictedFaultClass): {
   text: string;
   hex: string;
   bgSoft: string;
@@ -72,6 +73,15 @@ export function conditionColor(condition: BearingCondition): {
       bgSoft: 'bg-[#f59e0b]/12',
       border: 'border-[#f59e0b]/35',
       label: 'Warning fault',
+    };
+  }
+  if (condition === 'Rolling Element Fault') {
+    return {
+      text: 'text-[#fb923c]',
+      hex: '#f97316',
+      bgSoft: 'bg-[#f97316]/12',
+      border: 'border-[#f97316]/35',
+      label: 'Ball/roller spall warning',
     };
   }
   return {

@@ -11,18 +11,23 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Play } from 'lucide-react';
-import { downsampleForChart } from '../engine/signalProcessing';
+import { Pause, Play } from 'lucide-react';
 import { conditionColor } from '../engine/format';
+import { KpiMetric } from '../components/KpiMetric';
 import type {
-  ClassificationResult,
   ClassifierType,
   EvaluationMetrics,
   ExtractedFeatures,
   FilterMode,
   FrequencySpectrum,
   GeneratedSignal,
+  LiveClassificationResult,
+  LiveSourceType,
+  LiveStreamMetrics,
+  PredictedFaultClass,
 } from '../engine/types';
+
+export type WindowSizeOption = 256 | 512 | 1024;
 
 interface SignalProcessingSectionProps {
   signal: GeneratedSignal;
@@ -33,12 +38,23 @@ interface SignalProcessingSectionProps {
   features: ExtractedFeatures;
   spectrum: FrequencySpectrum;
   classifierType: ClassifierType;
-  classification: ClassificationResult;
+  liveClassification: LiveClassificationResult;
   evaluation: EvaluationMetrics | null;
+  windowSize: WindowSizeOption;
+  selectedFaultClass: PredictedFaultClass;
+  liveStats: LiveStreamMetrics;
+  isConnected: boolean;
+  isStreaming: boolean;
+  sourceType: LiveSourceType;
+  onChangeWindowSize: (size: WindowSizeOption) => void;
+  onChangeFaultClass: (cls: PredictedFaultClass) => void;
+  onToggleStream: () => void;
   onChangeFilter: (mode: FilterMode, lowCutHz: number, highCutHz: number) => void;
   onChangeClassifier: (model: ClassifierType) => void;
   onRunEvaluation: () => void;
 }
+
+const WINDOW_SIZES: WindowSizeOption[] = [256, 512, 1024];
 
 export const SignalProcessingSection: React.FC<SignalProcessingSectionProps> = ({
   signal,
@@ -49,141 +65,252 @@ export const SignalProcessingSection: React.FC<SignalProcessingSectionProps> = (
   features,
   spectrum,
   classifierType,
-  classification,
+  liveClassification,
   evaluation,
+  windowSize,
+  selectedFaultClass,
+  liveStats,
+  isConnected,
+  isStreaming,
+  sourceType,
+  onChangeWindowSize,
+  onChangeFaultClass,
+  onToggleStream,
   onChangeFilter,
   onChangeClassifier,
   onRunEvaluation,
 }) => {
   const waveformData = useMemo(() => {
-    const rawPts = downsampleForChart(signal.time, signal.amplitude, 450);
-    const filtPts = downsampleForChart(signal.time, filteredAmplitude, 450);
-    const len = Math.min(rawPts.length, filtPts.length);
-    return Array.from({ length: len }, (_, i) => ({
-      ms: Number((rawPts[i].x * 1000).toFixed(2)),
-      raw: Number(rawPts[i].y.toFixed(4)),
-      filtered: Number(filtPts[i].y.toFixed(4)),
-    }));
-  }, [signal, filteredAmplitude]);
+    const fs = Math.max(100, signal.config.samplingRate);
+    const activeRaw = signal.amplitude;
+    const step = activeRaw.length > 512 ? 2 : 1;
+    const out: { ms: number; raw: number; filtered: number }[] = [];
+    for (let i = 0; i < activeRaw.length; i += step) {
+      out.push({
+        ms: Number(((i / fs) * 1000).toFixed(2)),
+        raw: Number(activeRaw[i].toFixed(4)),
+        filtered: Number((filteredAmplitude[i] ?? activeRaw[i]).toFixed(4)),
+      });
+    }
+    return out;
+  }, [signal.amplitude, signal.config.samplingRate, filteredAmplitude]);
 
   const fftData = useMemo(() => {
     const maxHz = Math.min(signal.config.samplingRate / 2, 4800);
-    const indices: number[] = [];
-    for (let i = 0; i < spectrum.frequencies.length; i++) {
-      if (spectrum.frequencies[i] <= maxHz) indices.push(i);
-    }
-    const step = Math.max(1, Math.floor(indices.length / 420));
     const out: { hz: number; mag: number }[] = [];
-    for (let i = 0; i < indices.length; i += step) {
-      const idx = indices[i];
-      out.push({
-        hz: Math.round(spectrum.frequencies[idx]),
-        mag: Number(spectrum.magnitudes[idx].toFixed(4)),
-      });
+    for (let i = 0; i < spectrum.frequencies.length; i++) {
+      if (spectrum.frequencies[i] <= maxHz) {
+        out.push({
+          hz: Math.round(spectrum.frequencies[i]),
+          mag: Number(spectrum.magnitudes[i].toFixed(4)),
+        });
+      }
     }
     return out;
   }, [spectrum, signal.config.samplingRate]);
 
-  const cc = conditionColor(classification.predicted);
+  const cc = conditionColor(liveClassification.predicted);
+  const lastBwSavedPct =
+    liveStats.lastRawBytes > 0
+      ? ((liveStats.lastRawBytes - liveStats.lastEdgeBytes) / liveStats.lastRawBytes) * 100
+      : 0;
+
+  const sourceLabel =
+    sourceType === 'serial'
+      ? 'Hardware Serial'
+      : sourceType === 'websocket'
+      ? 'WebSocket'
+      : 'Demo Fallback';
 
   return (
     <div className="space-y-6">
+      {/* Live Ticking KPI Bar (6 requested metrics) */}
+      <section aria-label="Live DSP stream KPIs" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
+        <KpiMetric
+          label="Windows Processed"
+          value={liveStats.windowsProcessed.toLocaleString()}
+          subtext={isConnected ? (isStreaming ? 'Streaming live' : 'Paused') : 'Disconnected'}
+          tone="accent"
+        />
+        <KpiMetric
+          label="Processing Latency"
+          value={liveStats.avgEdgeLatencyMs.toFixed(3)}
+          unit="ms"
+          subtext={`Last ${liveClassification.edgeLatencyMs.toFixed(3)} ms`}
+          tone="accent"
+        />
+        <KpiMetric
+          label="Raw Window Size"
+          value={liveStats.lastRawBytes.toLocaleString()}
+          unit="B"
+          subtext={`${windowSize} × 16-bit PCM`}
+        />
+        <KpiMetric
+          label="Extracted Feature Size"
+          value={liveStats.lastEdgeBytes.toLocaleString()}
+          unit="B"
+          subtext="Serialized JSON"
+        />
+        <KpiMetric
+          label="Bandwidth Saved"
+          value={lastBwSavedPct.toFixed(1)}
+          unit="%"
+          subtext={`Avg ${liveStats.bandwidthReductionPct.toFixed(1)}%`}
+          tone="nominal"
+        />
+        <KpiMetric
+          label="Predicted Fault Class"
+          value={liveClassification.predicted.replace(' Fault', '')}
+          subtext={cc.label}
+          tone={
+            liveClassification.predicted === 'Normal'
+              ? 'nominal'
+              : liveClassification.predicted === 'Inner Race Fault'
+              ? 'critical'
+              : 'warning'
+          }
+        />
+      </section>
+
       {/* Controls Bar */}
-      <section className="rounded-lg border border-[#313b61] bg-[#222946] p-4 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+      <section className="rounded-lg border border-[#313b61] bg-[#222946] p-4 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            disabled={!isConnected}
+            onClick={onToggleStream}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-[#38bdf8] text-[#0c1220] text-[13px] font-semibold disabled:opacity-40 hover:bg-[#7dd3fc] transition-colors whitespace-nowrap cursor-pointer"
+          >
+            {isStreaming ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+            {isStreaming ? 'Pause Stream' : 'Start Stream'}
+          </button>
+
+          {/* Window Size Selector: 256 / 512 / 1024 */}
+          <div className="flex items-center gap-2">
+            <span className="text-[12.5px] font-medium text-[#cbd5e1] whitespace-nowrap">
+              Window Size
+            </span>
+            <div className="inline-flex rounded-md border border-[#313b61] bg-[#131728] p-0.5">
+              {WINDOW_SIZES.map((sz) => (
+                <button
+                  key={sz}
+                  type="button"
+                  onClick={() => onChangeWindowSize(sz)}
+                  className={`px-2.5 py-1 rounded text-[12px] font-mono tabular-nums font-semibold transition-colors cursor-pointer ${
+                    windowSize === sz
+                      ? 'bg-[#38bdf8]/20 text-[#38bdf8]'
+                      : 'text-[#9aa6c4] hover:text-[#f1f5f9]'
+                  }`}
+                >
+                  {sz}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <label htmlFor="sp-class" className="text-[12.5px] font-medium text-[#cbd5e1] whitespace-nowrap">
+              Loaded Class
+            </label>
+            <select
+              id="sp-class"
+              value={selectedFaultClass}
+              onChange={(e) => onChangeFaultClass(e.target.value as PredictedFaultClass)}
+              className="rounded-md border border-[#313b61] bg-[#131728] px-3 py-1.5 text-[12.5px] text-[#f1f5f9] focus:border-[#38bdf8] focus:outline-none"
+            >
+              <option value="Normal">Normal</option>
+              <option value="Inner Race Fault">Inner-race</option>
+              <option value="Outer Race Fault">Outer-race</option>
+              <option value="Rolling Element Fault">Rolling-element</option>
+            </select>
+          </div>
+        </div>
+
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
             <label htmlFor="sp-filter" className="text-[12.5px] font-medium text-[#cbd5e1] whitespace-nowrap">
-              Digital Filter
+              Filter
             </label>
             <select
               id="sp-filter"
               value={filterMode}
               onChange={(e) => onChangeFilter(e.target.value as FilterMode, lowCutHz, highCutHz)}
-              className="rounded-md border border-[#313b61] bg-[#131728] px-3 py-1.5 text-[13px] text-[#f1f5f9] focus:border-[#38bdf8] focus:outline-none"
+              className="rounded-md border border-[#313b61] bg-[#131728] px-2.5 py-1.5 text-[12.5px] text-[#f1f5f9] focus:border-[#38bdf8] focus:outline-none"
             >
-              <option value="none">None (Raw Signal)</option>
-              <option value="bandpass">Bandpass (Biquad)</option>
-              <option value="highpass">Highpass (Biquad)</option>
-              <option value="lowpass">Lowpass (Biquad)</option>
+              <option value="none">None (Raw)</option>
+              <option value="bandpass">Bandpass</option>
+              <option value="highpass">Highpass</option>
+              <option value="lowpass">Lowpass</option>
             </select>
           </div>
 
           {filterMode !== 'none' && (
             <>
               {(filterMode === 'bandpass' || filterMode === 'highpass') && (
-                <div className="flex items-center gap-1.5">
-                  <label htmlFor="sp-low" className="text-[12px] text-[#9aa6c4]">Low Hz</label>
-                  <input
-                    id="sp-low"
-                    type="number"
-                    min={50}
-                    max={3000}
-                    step={50}
-                    value={lowCutHz}
-                    onChange={(e) =>
-                      onChangeFilter(filterMode, Math.max(50, Number(e.target.value) || 50), highCutHz)
-                    }
-                    className="w-20 rounded-md border border-[#313b61] bg-[#131728] px-2 py-1 text-[12.5px] font-mono tabular-nums text-[#f1f5f9]"
-                  />
-                </div>
+                <input
+                  id="sp-low"
+                  aria-label="Low cutoff Hz"
+                  type="number"
+                  min={50}
+                  max={3000}
+                  step={50}
+                  value={lowCutHz}
+                  onChange={(e) =>
+                    onChangeFilter(filterMode, Math.max(50, Number(e.target.value) || 50), highCutHz)
+                  }
+                  className="w-18 rounded-md border border-[#313b61] bg-[#131728] px-2 py-1 text-[12px] font-mono tabular-nums text-[#f1f5f9]"
+                />
               )}
               {(filterMode === 'bandpass' || filterMode === 'lowpass') && (
-                <div className="flex items-center gap-1.5">
-                  <label htmlFor="sp-high" className="text-[12px] text-[#9aa6c4]">High Hz</label>
-                  <input
-                    id="sp-high"
-                    type="number"
-                    min={300}
-                    max={Math.floor(signal.config.samplingRate * 0.44)}
-                    step={100}
-                    value={highCutHz}
-                    onChange={(e) =>
-                      onChangeFilter(filterMode, lowCutHz, Math.max(300, Number(e.target.value) || 300))
-                    }
-                    className="w-20 rounded-md border border-[#313b61] bg-[#131728] px-2 py-1 text-[12.5px] font-mono tabular-nums text-[#f1f5f9]"
-                  />
-                </div>
+                <input
+                  id="sp-high"
+                  aria-label="High cutoff Hz"
+                  type="number"
+                  min={300}
+                  max={Math.floor(signal.config.samplingRate * 0.44)}
+                  step={100}
+                  value={highCutHz}
+                  onChange={(e) =>
+                    onChangeFilter(filterMode, lowCutHz, Math.max(300, Number(e.target.value) || 300))
+                  }
+                  className="w-18 rounded-md border border-[#313b61] bg-[#131728] px-2 py-1 text-[12px] font-mono tabular-nums text-[#f1f5f9]"
+                />
               )}
             </>
           )}
-        </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <label htmlFor="sp-model" className="text-[12.5px] font-medium text-[#cbd5e1] whitespace-nowrap">
-              Classifier
-            </label>
-            <select
-              id="sp-model"
-              value={classifierType}
-              onChange={(e) => onChangeClassifier(e.target.value as ClassifierType)}
-              className="rounded-md border border-[#313b61] bg-[#131728] px-3 py-1.5 text-[13px] text-[#f1f5f9] focus:border-[#38bdf8] focus:outline-none"
-            >
-              <option value="naive-bayes">Gaussian Naive Bayes (Probabilistic)</option>
-              <option value="rule-based">Feature Rule-Based (Deterministic)</option>
-            </select>
-          </div>
+          <select
+            id="sp-model"
+            aria-label="Classifier model"
+            value={classifierType}
+            onChange={(e) => onChangeClassifier(e.target.value as ClassifierType)}
+            className="rounded-md border border-[#313b61] bg-[#131728] px-2.5 py-1.5 text-[12.5px] text-[#f1f5f9] focus:border-[#38bdf8] focus:outline-none"
+          >
+            <option value="naive-bayes">Naive Bayes</option>
+            <option value="rule-based">Rule-Based</option>
+          </select>
+
           <button
             type="button"
             onClick={onRunEvaluation}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-md bg-[#38bdf8] text-[#0c1220] text-[13px] font-semibold hover:bg-[#7dd3fc] transition-colors whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#313b61] bg-[#1a1f36] text-[#e8edf5] text-[12.5px] font-medium hover:border-[#38bdf8] transition-colors whitespace-nowrap cursor-pointer"
           >
-            <Play className="h-3.5 w-3.5" />
-            Evaluate Classifier
+            <Play className="h-3.5 w-3.5 text-[#38bdf8]" />
+            Evaluate
           </button>
         </div>
       </section>
 
-      {/* Waveform + FFT Charts */}
+      {/* Rolling Time-Domain Waveform + FFT Spectrum */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
         <section className="rounded-lg border border-[#313b61] bg-[#222946] p-5">
           <h3 className="text-[15.5px] font-semibold text-[#f1f5f9]">
-            Raw vs Filtered Time Waveform
+            Live Rolling Time-Domain Waveform ({signal.amplitude.length} Samples)
           </h3>
           <p className="text-[12px] text-[#9aa6c4] mt-0.5 mb-3">
-            Actual source: {signal.config.condition} · {signal.config.samplingRate.toLocaleString()} Hz
+            Source: {sourceLabel} · {signal.config.samplingRate.toLocaleString()} Hz · Input: {selectedFaultClass}
           </p>
-          <div className="h-[270px] w-full rounded-md bg-[#131728] border border-[#313b61] p-2">
+          <div className="h-[275px] w-full rounded-md bg-[#131728] border border-[#313b61] p-2">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={waveformData} margin={{ top: 8, right: 12, left: 0, bottom: 8 }}>
                 <CartesianGrid stroke="#252e4f" strokeDasharray="3 3" />
@@ -192,7 +319,7 @@ export const SignalProcessingSection: React.FC<SignalProcessingSectionProps> = (
                   type="number"
                   domain={['dataMin', 'dataMax']}
                   tickCount={7}
-                  tickFormatter={(v) => `${Math.round(Number(v))}`}
+                  tickFormatter={(v) => `${Number(v).toFixed(1)}`}
                   stroke="#8d9ab8"
                   tick={{ fill: '#8d9ab8', fontSize: 11, fontFamily: 'IBM Plex Mono' }}
                 />
@@ -205,7 +332,7 @@ export const SignalProcessingSection: React.FC<SignalProcessingSectionProps> = (
                   dataKey="raw"
                   name="Raw (g)"
                   stroke={filterMode === 'none' ? '#38bdf8' : '#64748b'}
-                  strokeWidth={filterMode === 'none' ? 1.4 : 1.0}
+                  strokeWidth={filterMode === 'none' ? 1.45 : 1.0}
                   dot={false}
                   isAnimationActive={false}
                 />
@@ -215,7 +342,7 @@ export const SignalProcessingSection: React.FC<SignalProcessingSectionProps> = (
                     dataKey="filtered"
                     name="Filtered (g)"
                     stroke="#10b981"
-                    strokeWidth={1.5}
+                    strokeWidth={1.6}
                     dot={false}
                     isAnimationActive={false}
                   />
@@ -226,17 +353,15 @@ export const SignalProcessingSection: React.FC<SignalProcessingSectionProps> = (
         </section>
 
         <section className="rounded-lg border border-[#313b61] bg-[#222946] p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <div>
-              <h3 className="text-[15.5px] font-semibold text-[#f1f5f9]">
-                Single-Sided FFT Magnitude Spectrum
-              </h3>
-              <p className="text-[12px] text-[#9aa6c4] mt-0.5">
-                Hann window · N={spectrum.windowSize} · Dominant peak {spectrum.dominantFreq.toFixed(1)} Hz
-              </p>
-            </div>
+          <div className="mb-3">
+            <h3 className="text-[15.5px] font-semibold text-[#f1f5f9]">
+              Live Single-Sided FFT Frequency Spectrum
+            </h3>
+            <p className="text-[12px] text-[#9aa6c4] mt-0.5">
+              Hann window · N={spectrum.windowSize} · Dominant peak {spectrum.dominantFreq.toFixed(1)} Hz
+            </p>
           </div>
-          <div className="h-[270px] w-full rounded-md bg-[#131728] border border-[#313b61] p-2">
+          <div className="h-[275px] w-full rounded-md bg-[#131728] border border-[#313b61] p-2">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={fftData} margin={{ top: 8, right: 12, left: 0, bottom: 8 }}>
                 <CartesianGrid stroke="#252e4f" strokeDasharray="3 3" />
@@ -263,35 +388,35 @@ export const SignalProcessingSection: React.FC<SignalProcessingSectionProps> = (
         </section>
       </div>
 
-      {/* Extracted Features & Live Prediction */}
+      {/* Extracted Features & Live 4-Class Prediction */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
         <section className="xl:col-span-5 rounded-lg border border-[#313b61] bg-[#222946] p-5 space-y-4">
           <div>
             <h3 className="text-[15.5px] font-semibold text-[#f1f5f9]">
-              Local Edge Classification Result
+              Local Edge Fault Classification (4-Class Live)
             </h3>
             <p className="text-[12px] text-[#9aa6c4] mt-0.5">
-              Ground truth: {signal.config.condition} · Local time: {classification.edgeLatencyMs.toFixed(3)} ms
+              Normal · Inner Race · Outer Race · Rolling Element · {liveClassification.edgeLatencyMs.toFixed(3)} ms
             </p>
           </div>
 
           <div className={`rounded-md border p-4 ${cc.bgSoft} ${cc.border}`}>
             <div className="text-[12px] text-[#cbd5e1]">Predicted Bearing Condition</div>
             <div className={`mt-1 text-[22px] font-bold tracking-tight ${cc.text}`}>
-              {classification.predicted}
+              {liveClassification.predicted}
             </div>
             <div className="mt-1 text-[12px] font-mono text-[#cbd5e1]">
-              Severity: {classification.severityLevel}
+              Severity: {liveClassification.severityLevel}
             </div>
           </div>
 
-          {classification.probabilities ? (
+          {liveClassification.probabilities ? (
             <div className="space-y-2.5">
               <div className="text-[12px] font-medium text-[#cbd5e1]">
-                Posterior Probabilities (Gaussian Naive Bayes)
+                Base Posterior Probabilities (Gaussian Naive Bayes)
               </div>
               {(['Normal', 'Inner Race Fault', 'Outer Race Fault'] as const).map((cls) => {
-                const p = classification.probabilities![cls];
+                const p = liveClassification.probabilities![cls];
                 const c = conditionColor(cls);
                 return (
                   <div key={cls} className="space-y-1">
@@ -311,13 +436,12 @@ export const SignalProcessingSection: React.FC<SignalProcessingSectionProps> = (
             </div>
           ) : (
             <p className="text-[12.5px] text-[#9aa6c4] rounded-md border border-[#313b61] bg-[#131728] p-3">
-              Confidence percentages are intentionally omitted for the deterministic rule-based
-              classifier because it does not produce calibrated probabilities.
+              Confidence percentages are omitted for the deterministic rule-based classifier.
             </p>
           )}
 
           <div className="space-y-1.5 text-[12.5px] text-[#b5bfd8]">
-            {classification.rationale.map((r, i) => (
+            {liveClassification.rationale.map((r, i) => (
               <p key={i} className="leading-relaxed">
                 {r}
               </p>
@@ -327,11 +451,12 @@ export const SignalProcessingSection: React.FC<SignalProcessingSectionProps> = (
 
         <section className="xl:col-span-7 rounded-lg border border-[#313b61] bg-[#222946] p-5">
           <h3 className="text-[15.5px] font-semibold text-[#f1f5f9] mb-3">
-            Extracted Time &amp; Frequency Features
+            Live Extracted Time &amp; Frequency Features
           </h3>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 text-[12.5px]">
             {[
               ['RMS', features.timeDomain.rms.toFixed(4), 'g'],
+              ['Variance (σ²)', features.timeDomain.variance.toFixed(5), 'g²'],
               ['Peak |x|', features.timeDomain.peakAbs.toFixed(4), 'g'],
               ['Crest Factor', features.timeDomain.crestFactor.toFixed(3), 'ratio'],
               ['Kurtosis (Pearson)', features.timeDomain.pearsonKurtosis.toFixed(3), 'K = μ₄/σ⁴'],
@@ -341,8 +466,7 @@ export const SignalProcessingSection: React.FC<SignalProcessingSectionProps> = (
               ['Dominant Freq', features.frequencyDomain.dominantFreq.toFixed(1), 'Hz'],
               ['Spectral Centroid', features.frequencyDomain.spectralCentroid.toFixed(1), 'Hz'],
               ['Resonance Ratio', `${(features.frequencyDomain.resonanceBandRatio * 100).toFixed(1)}%`, '1.2–4 kHz'],
-              ['Low Band (<500 Hz)', features.frequencyDomain.lowBandEnergy.toFixed(3), 'g²'],
-              ['High Band (≥2 kHz)', features.frequencyDomain.highBandEnergy.toFixed(3), 'g²'],
+              ['Mid Band (0.5–2 kHz)', features.frequencyDomain.midBandEnergy.toFixed(3), 'g²'],
             ].map(([label, val, unit]) => (
               <div key={label} className="rounded-md bg-[#131728] border border-[#313b61] p-3">
                 <div className="text-[11.5px] text-[#9aa6c4] truncate">{label}</div>

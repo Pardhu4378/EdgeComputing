@@ -5,20 +5,24 @@ import { buildPythonProjectZip } from '../engine/pythonKit';
 import type {
   AppLogEntry,
   BenchmarkReport,
-  ClassificationResult,
   DatasetRecord,
   EvaluationMetrics,
   ExtractedFeatures,
   GeneratedSignal,
+  LiveClassificationResult,
+  LiveStreamMetrics,
+  SessionLogEntry,
 } from '../engine/types';
 
 interface ExportResultsSectionProps {
   signal: GeneratedSignal;
   features: ExtractedFeatures;
-  classification: ClassificationResult;
+  liveClassification: LiveClassificationResult;
   evaluation: EvaluationMetrics | null;
   benchmark: BenchmarkReport | null;
   records: DatasetRecord[];
+  sessionLog: SessionLogEntry[];
+  liveStats: LiveStreamMetrics;
   logs: AppLogEntry[];
   onOpenReport: () => void;
   onLog: (level: 'INFO' | 'WARN' | 'ERROR', service: string, message: string) => void;
@@ -27,27 +31,64 @@ interface ExportResultsSectionProps {
 export const ExportResultsSection: React.FC<ExportResultsSectionProps> = ({
   signal,
   features,
-  classification,
+  liveClassification,
   evaluation,
   benchmark,
   records,
+  sessionLog,
+  liveStats,
   logs,
   onOpenReport,
   onLog,
 }) => {
   const [zipping, setZipping] = useState(false);
 
+  const exportSessionLogCsv = () => {
+    if (sessionLog.length === 0) return;
+    const rows = sessionLog.map((e) => ({
+      timestamp: e.timestamp,
+      source: e.source,
+      window_id: e.window_id,
+      raw_bytes: e.raw_bytes,
+      edge_bytes: e.edge_bytes,
+      edge_latency_ms: e.edge_latency_ms,
+      cloud_rtt_ms: e.cloud_rtt_ms,
+      predicted_class: e.predicted_class,
+      network_mode: e.network_mode,
+      rms: e.rms,
+      variance: e.variance,
+      peak: e.peak,
+      dominant_freq_hz: e.dominant_freq_hz,
+    }));
+    downloadTextFile('live_session_log.csv', rowsToCsv(rows), 'text/csv');
+    onLog('INFO', 'Export', `Exported live_session_log.csv (${rows.length} recorded windows).`);
+  };
+
+  const exportSessionLogJson = () => {
+    const payload = {
+      exported_at: new Date().toISOString(),
+      summary: liveStats,
+      window_count: sessionLog.length,
+      session_log: sessionLog,
+    };
+    downloadTextFile(
+      'live_session_log.json',
+      JSON.stringify(payload, null, 2),
+      'application/json'
+    );
+    onLog('INFO', 'Export', `Exported live_session_log.json (${sessionLog.length} recorded windows).`);
+  };
+
   const exportFeaturesCsv = () => {
     const row = {
       timestamp: features.timestamp,
-      source_condition: signal.config.condition,
-      predicted_condition: classification.predicted,
-      model: classification.model,
+      source: signal.source,
+      predicted_class: liveClassification.predicted,
+      model: liveClassification.model,
       sampling_rate_hz: features.samplingRate,
       sample_count: features.sampleCount,
       rms_g: features.timeDomain.rms.toFixed(6),
-      mean_g: features.timeDomain.mean.toFixed(6),
-      std_g: features.timeDomain.std.toFixed(6),
+      variance_g2: features.timeDomain.variance.toFixed(6),
       peak_abs_g: features.timeDomain.peakAbs.toFixed(6),
       peak_to_peak_g: features.timeDomain.peakToPeak.toFixed(6),
       pearson_kurtosis: features.timeDomain.pearsonKurtosis.toFixed(4),
@@ -58,22 +99,10 @@ export const ExportResultsSection: React.FC<ExportResultsSectionProps> = ({
       dominant_freq_hz: features.frequencyDomain.dominantFreq.toFixed(2),
       spectral_centroid_hz: features.frequencyDomain.spectralCentroid.toFixed(2),
       resonance_band_ratio: features.frequencyDomain.resonanceBandRatio.toFixed(4),
-      edge_latency_ms: classification.edgeLatencyMs.toFixed(4),
+      edge_latency_ms: liveClassification.edgeLatencyMs.toFixed(4),
     };
     downloadTextFile('extracted_features.csv', rowsToCsv([row]), 'text/csv');
     onLog('INFO', 'Export', 'Exported extracted_features.csv');
-  };
-
-  const exportWaveformCsv = () => {
-    const rows = signal.time.map((t, i) => ({
-      sample_index: i,
-      time_s: t.toFixed(6),
-      amplitude_g: signal.amplitude[i].toFixed(6),
-      condition: signal.config.condition,
-      seed: signal.config.seed,
-    }));
-    downloadTextFile('generated_vibration_signal.csv', rowsToCsv(rows), 'text/csv');
-    onLog('INFO', 'Export', `Exported generated_vibration_signal.csv (${rows.length} samples)`);
   };
 
   const exportBenchmarkCsv = () => {
@@ -97,12 +126,13 @@ export const ExportResultsSection: React.FC<ExportResultsSectionProps> = ({
     const summary = {
       project: 'Edge-Based Intelligent Predictive Maintenance System for Electric Motors Using Vibration Analysis',
       generated_at: new Date().toISOString(),
-      disclaimer:
-        'Synthetic vibration signals inspired by CWRU bearing geometry; network latency and cloud delays are simulated.',
+      live_stats: liveStats,
       latest_signal: signal.config,
       extracted_features: features,
-      classification,
+      classification: liveClassification,
       classifier_evaluation: evaluation,
+      session_log_count: sessionLog.length,
+      session_log: sessionLog,
       benchmark_summary: benchmark
         ? {
             config: benchmark.config,
@@ -125,11 +155,6 @@ export const ExportResultsSection: React.FC<ExportResultsSectionProps> = ({
     onLog('INFO', 'Export', 'Exported experiment_summary.json');
   };
 
-  const exportLogsJson = () => {
-    downloadTextFile('application_logs.json', JSON.stringify(logs, null, 2), 'application/json');
-    onLog('INFO', 'Export', `Exported application_logs.json (${logs.length} entries)`);
-  };
-
   const handleDownloadPythonKit = async () => {
     setZipping(true);
     try {
@@ -141,59 +166,61 @@ export const ExportResultsSection: React.FC<ExportResultsSectionProps> = ({
     }
   };
 
+  const recentSessionRows = [...sessionLog].reverse().slice(0, 15);
+
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {[
           {
-            title: 'Extracted Features (CSV)',
-            desc: 'RMS, Pearson & Excess Kurtosis, Crest Factor, Skewness, Shape Factor, FFT dominant frequency, and prediction.',
-            meta: `${features.sampleCount.toLocaleString()} samples analyzed`,
+            title: 'Live Session Log (CSV)',
+            desc: 'Exact recorded stream windows: timestamp, source, window_id, raw_bytes, edge_bytes, edge_latency_ms, predicted_class, network_mode.',
+            meta: `${sessionLog.length.toLocaleString()} live windows`,
+            icon: FileSpreadsheet,
+            action: exportSessionLogCsv,
+            disabled: sessionLog.length === 0,
+            btn: 'Download CSV',
+          },
+          {
+            title: 'Live Session Log (JSON)',
+            desc: 'Full structured JSON containing every real processed window plus cumulative bandwidth reduction and latency statistics.',
+            meta: `${liveStats.bandwidthReductionPct.toFixed(1)}% BW saved`,
+            icon: FileJson,
+            action: exportSessionLogJson,
+            disabled: sessionLog.length === 0,
+            btn: 'Download JSON',
+          },
+          {
+            title: 'Latest Extracted Features (CSV)',
+            desc: 'RMS, Variance, Peak, Pearson & Excess Kurtosis, Crest Factor, Skewness, dominant FFT peak, and live prediction.',
+            meta: `${features.sampleCount.toLocaleString()} samples in window`,
             icon: FileSpreadsheet,
             action: exportFeaturesCsv,
             disabled: false,
             btn: 'Download CSV',
           },
           {
-            title: 'Benchmark Results (CSV)',
+            title: 'Batch Benchmark Results (CSV)',
             desc: 'Per-iteration edge compute time, simulated cloud compute time, RTT jitter, packet loss, and payload sizes.',
             meta: benchmark ? `${benchmark.samples.length} iterations saved` : 'Run benchmark first',
-            icon: FileSpreadsheet,
+            icon: Download,
             action: exportBenchmarkCsv,
             disabled: !benchmark,
             btn: 'Download CSV',
           },
           {
-            title: 'Experiment Summary (JSON)',
-            desc: 'Full reproducible experiment snapshot including config, features, evaluation metrics, and bandwidth math.',
+            title: 'Full Experiment Report (JSON)',
+            desc: 'Reproducible snapshot combining live session readings, features, evaluation metrics, and batch benchmark math.',
             meta: evaluation ? 'Includes confusion matrix' : 'Ready to export',
-            icon: FileJson,
-            action: exportSummaryJson,
-            disabled: false,
-            btn: 'Download JSON',
-          },
-          {
-            title: 'Generated Waveform (CSV)',
-            desc: 'Raw synthetic acceleration time-series samples (time_s, amplitude_g) for external Python or MATLAB analysis.',
-            meta: `${signal.amplitude.length.toLocaleString()} rows · Seed ${signal.config.seed}`,
-            icon: Download,
-            action: exportWaveformCsv,
-            disabled: false,
-            btn: 'Download CSV',
-          },
-          {
-            title: 'Application Logs (JSON)',
-            desc: 'Timestamped service events covering signal generation, sensor fallback, MQTT publishes, and exports.',
-            meta: `${logs.length} log entries`,
             icon: FileText,
-            action: exportLogsJson,
+            action: exportSummaryJson,
             disabled: false,
             btn: 'Download JSON',
           },
           {
             title: 'Review-1 Python & Docker Kit',
             desc: 'Complete executable Streamlit + Paho-MQTT + PySerial + Dockerfile + docker-compose.yml + pytest archive.',
-            meta: 'Matches required folder structure',
+            meta: 'Local runner kit',
             icon: Archive,
             action: handleDownloadPythonKit,
             disabled: zipping,
@@ -231,6 +258,90 @@ export const ExportResultsSection: React.FC<ExportResultsSectionProps> = ({
         })}
       </div>
 
+      {/* Live Recorded Session Readings Preview */}
+      <section className="rounded-lg border border-[#313b61] bg-[#222946] p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-[15.5px] font-semibold text-[#f1f5f9]">
+              Live Recorded Session Readings ({sessionLog.length.toLocaleString()} total)
+            </h3>
+            <p className="text-[12px] text-[#9aa6c4] mt-0.5">
+              Showing the latest {recentSessionRows.length} real processed windows recorded during
+              this run.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={sessionLog.length === 0}
+              onClick={exportSessionLogCsv}
+              className="px-3 py-1.5 rounded-md border border-[#313b61] bg-[#1a1f36] text-[12px] font-medium text-[#e8edf5] disabled:opacity-40 hover:border-[#38bdf8] transition-colors cursor-pointer"
+            >
+              Export CSV
+            </button>
+            <button
+              type="button"
+              disabled={sessionLog.length === 0}
+              onClick={exportSessionLogJson}
+              className="px-3 py-1.5 rounded-md border border-[#313b61] bg-[#1a1f36] text-[12px] font-medium text-[#e8edf5] disabled:opacity-40 hover:border-[#38bdf8] transition-colors cursor-pointer"
+            >
+              Export JSON
+            </button>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto max-h-[300px] overflow-y-auto">
+          <table className="w-full text-[12px] font-mono tabular-nums">
+            <thead>
+              <tr className="border-b border-[#313b61] text-[#9aa6c4] text-left">
+                <th className="py-2 pr-3 font-medium">Win</th>
+                <th className="py-2 px-2 font-medium">Source</th>
+                <th className="py-2 px-2 font-medium">Class</th>
+                <th className="py-2 px-2 text-right font-medium">Raw B</th>
+                <th className="py-2 px-2 text-right font-medium">Edge B</th>
+                <th className="py-2 px-2 text-right font-medium">Edge ms</th>
+                <th className="py-2 px-2 text-right font-medium">RMS</th>
+                <th className="py-2 px-2 text-right font-medium">Var</th>
+                <th className="py-2 pl-2 font-medium">Network</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#313b61]/70">
+              {recentSessionRows.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-6 text-center font-sans text-[#9aa6c4]">
+                    No live windows recorded yet. Start the stream to populate session telemetry.
+                  </td>
+                </tr>
+              ) : (
+                recentSessionRows.map((row) => (
+                  <tr key={row.window_id}>
+                    <td className="py-2 pr-3 text-[#38bdf8]">#{row.window_id}</td>
+                    <td className="py-2 px-2 text-[#cbd5e1]">{row.source}</td>
+                    <td className="py-2 px-2 font-sans text-[#f1f5f9] whitespace-nowrap">{row.predicted_class}</td>
+                    <td className="py-2 px-2 text-right text-[#cbd5e1]">{row.raw_bytes}</td>
+                    <td className="py-2 px-2 text-right text-[#34d399]">{row.edge_bytes}</td>
+                    <td className="py-2 px-2 text-right text-[#f1f5f9]">{row.edge_latency_ms.toFixed(3)}</td>
+                    <td className="py-2 px-2 text-right text-[#f1f5f9]">{row.rms.toFixed(4)}</td>
+                    <td className="py-2 px-2 text-right text-[#9aa6c4]">{row.variance.toFixed(5)}</td>
+                    <td
+                      className={`py-2 pl-2 whitespace-nowrap ${
+                        row.network_mode === 'disconnected'
+                          ? 'text-[#fb7185]'
+                          : row.network_mode === 'limited'
+                          ? 'text-[#fbbf24]'
+                          : 'text-[#34d399]'
+                      }`}
+                    >
+                      {row.network_mode}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       {/* Academic report callout */}
       <section className="rounded-lg border border-[#313b61] bg-[#222946] p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
@@ -238,8 +349,8 @@ export const ExportResultsSection: React.FC<ExportResultsSectionProps> = ({
             Academic Technical Report, Diagrams &amp; Viva Guide
           </h3>
           <p className="text-[13px] text-[#9aa6c4] mt-1">
-            Read all nine Review-1 chapters, literature survey, architecture/testbed/failure-recovery
-            diagrams, PowerShell deployment steps, demonstration script, and viva Q&amp;A.
+            View all nine Review-1 chapters, literature survey, reactive diagrams, deployment steps,
+            and download the exact recorded session report.
           </p>
         </div>
         <button
@@ -257,7 +368,7 @@ export const ExportResultsSection: React.FC<ExportResultsSectionProps> = ({
         <h3 className="text-[15.5px] font-semibold text-[#f1f5f9] mb-3">
           Recent Monitoring Logs
         </h3>
-        <div className="overflow-x-auto max-h-[260px] overflow-y-auto">
+        <div className="overflow-x-auto max-h-[240px] overflow-y-auto">
           <table className="w-full text-[12px] font-mono tabular-nums">
             <thead>
               <tr className="border-b border-[#313b61] text-[#9aa6c4] text-left">

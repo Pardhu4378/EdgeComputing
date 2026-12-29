@@ -190,3 +190,102 @@ export const DEFAULT_SIGNAL_CONFIG: SignalConfig = {
   seed: 42,
   severity: 1.0,
 };
+
+export const ALL_FAULT_CLASSES: import('./types').PredictedFaultClass[] = [
+  'Normal',
+  'Inner Race Fault',
+  'Outer Race Fault',
+  'Rolling Element Fault',
+];
+
+/**
+ * Generates a fixed-length vibration window for any of the 4 CWRU 12 kHz fault classes:
+ * Normal, Inner Race Fault (BPFI), Outer Race Fault (BPFO), or Rolling Element Fault (BSF).
+ */
+export function generateFourClassWindow(
+  faultClass: import('./types').PredictedFaultClass,
+  windowSize: number = 1024,
+  samplingRate: number = 12000,
+  seed: number = 42,
+  noiseLevel: number = 0.06,
+  shaftRpm: number = 1750,
+  severity: number = 1.0,
+  source: GeneratedSignal['source'] = 'synthetic-cwru-inspired'
+): GeneratedSignal {
+  const safeN = Math.max(128, Math.round(windowSize));
+  const safeFs = Math.max(1000, Math.round(samplingRate));
+
+  if (faultClass !== 'Rolling Element Fault') {
+    const base = generateVibrationSignal(
+      {
+        condition: faultClass,
+        samplingRate: safeFs,
+        duration: Math.max(0.05, safeN / safeFs + 0.005),
+        noiseLevel,
+        shaftRpm,
+        seed,
+        severity,
+      },
+      source
+    );
+    const time = base.time.slice(0, safeN);
+    const amplitude = base.amplitude.slice(0, safeN);
+    return {
+      ...base,
+      config: { ...base.config, duration: safeN / safeFs },
+      time,
+      amplitude,
+    };
+  }
+
+  // Rolling Element (Ball) Fault — SKF 6205-2RS BSF ≈ 2.357 × fr, FTF (cage) ≈ 0.398 × fr
+  const rand = createSeededRandom(seed);
+  const { fr, bpfi, bpfo } = computeCharacteristicFreqs(shaftRpm);
+  const bsf = 2.357 * fr;
+  const ftf = 0.398 * fr;
+  const resonanceBall = Math.min(safeFs * 0.25, 1320); // mid-band resonance (0.5–2 kHz)
+  const dampingBall = 520;
+  const phaseJitter = rand() * Math.PI * 2;
+  const timeOffset = (seed % 100) * 0.0013;
+
+  const time = new Array<number>(safeN);
+  const amplitude = new Array<number>(safeN);
+  for (let i = 0; i < safeN; i++) {
+    const t = i / safeFs;
+    const tp = t + timeOffset;
+    time[i] = t;
+
+    let x =
+      0.14 * Math.sin(2 * Math.PI * fr * tp + phaseJitter) +
+      0.06 * Math.sin(2 * Math.PI * 2 * fr * tp + 0.4);
+
+    // Ball spin impacts hit both inner & outer race (2 × BSF), modulated at cage freq (FTF)
+    const period = 1 / (2 * bsf);
+    const localPhase = ((tp + period * 0.2) % period + period) % period;
+    const cageMod = 0.45 + 0.55 * Math.max(0, Math.sin(2 * Math.PI * ftf * tp + phaseJitter));
+    const decay = Math.exp(-dampingBall * localPhase);
+    const impulse =
+      severity * 2.15 * cageMod * decay * Math.sin(2 * Math.PI * resonanceBall * localPhase);
+    const bsfHarm = severity * 0.22 * Math.sin(2 * Math.PI * bsf * tp) * cageMod;
+
+    x += impulse + bsfHarm + noiseLevel * nextGaussian(rand);
+    amplitude[i] = x;
+  }
+
+  return {
+    config: {
+      condition: 'Outer Race Fault',
+      samplingRate: safeFs,
+      duration: safeN / safeFs,
+      noiseLevel,
+      shaftRpm,
+      seed,
+      severity,
+    },
+    time,
+    amplitude,
+    timestamp: new Date().toISOString(),
+    characteristicFreqs: { fr, bpfi, bpfo },
+    source,
+  };
+}

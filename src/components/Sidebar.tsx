@@ -22,14 +22,19 @@ interface SidebarProps {
   mqttMode: 'simulated' | 'broker';
 }
 
-const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+const NAV_ITEMS: {
+  id: NavSection;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  planned?: boolean;
+}[] = [
   { id: 'overview', label: 'Overview', icon: Gauge },
   { id: 'dataset', label: 'Dataset Explorer', icon: Database },
   { id: 'processing', label: 'Signal Processing', icon: Activity },
-  { id: 'sensor', label: 'Sensor Acquisition', icon: Cpu },
-  { id: 'mqtt', label: 'MQTT Bridge', icon: Radio },
-  { id: 'benchmark', label: 'Edge vs Cloud', icon: BarChart3 },
-  { id: 'export', label: 'Export Results', icon: Download },
+  { id: 'sensor', label: 'Sensor Acquisition', icon: Cpu, planned: true },
+  { id: 'mqtt', label: 'MQTT Bridge', icon: Radio, planned: true },
+  { id: 'benchmark', label: 'Edge vs Cloud', icon: BarChart3, planned: true },
+  { id: 'export', label: 'Export Results', icon: Download, planned: true },
 ];
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -41,6 +46,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mqttConnected,
   mqttMode,
 }) => {
+  const activeItems = NAV_ITEMS.filter((i) => !i.planned);
+  const plannedItems = NAV_ITEMS.filter((i) => i.planned);
+
   const navContent = (
     <div className="flex h-full flex-col bg-[#161a2e] border-r border-[#313b61]">
       {/* Brand header */}
@@ -58,34 +66,70 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
-      {/* Seven mandatory primary dashboard sections */}
-      <nav aria-label="Primary sections" className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
-        <div className="px-2.5 pb-2 text-[11px] font-medium tracking-wider text-[#7f8cb0]">
-          Monitoring Console
+      {/* Seven primary dashboard sections (3 active progress update modules + 4 planned) */}
+      <nav aria-label="Primary sections" className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+        <div className="space-y-1">
+          <div className="px-2.5 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#38bdf8]">
+            Progress Update
+          </div>
+          {activeItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  onSelect(item.id);
+                  onCloseMobile();
+                }}
+                aria-current={active ? 'page' : undefined}
+                className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-[13.5px] font-medium transition-colors whitespace-nowrap text-left cursor-pointer ${
+                  active
+                    ? 'bg-[#222946] text-[#38bdf8] border border-[#38bdf8]/40'
+                    : 'text-[#e2e8f0] border border-transparent hover:bg-[#1e2440] hover:text-[#f8fafc]'
+                }`}
+              >
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
         </div>
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const active = activeSection === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => {
-                onSelect(item.id);
-                onCloseMobile();
-              }}
-              aria-current={active ? 'page' : undefined}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-md text-[13.5px] font-medium transition-colors whitespace-nowrap text-left cursor-pointer ${
-                active
-                  ? 'bg-[#222946] text-[#38bdf8] border border-[#313b61]'
-                  : 'text-[#b5bfd8] border border-transparent hover:bg-[#1e2440] hover:text-[#f1f5f9]'
-              }`}
-            >
-              <Icon className="h-4 w-4 shrink-0" />
-              <span className="truncate">{item.label}</span>
-            </button>
-          );
-        })}
+
+        <div className="space-y-1 pt-2 border-t border-[#313b61]/70">
+          <div className="px-2.5 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[#fbbf24]/80">
+            Next 7 Days
+          </div>
+          {plannedItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeSection === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  onSelect(item.id);
+                  onCloseMobile();
+                }}
+                aria-current={active ? 'page' : undefined}
+                className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-md text-[13px] font-medium transition-colors whitespace-nowrap text-left cursor-pointer ${
+                  active
+                    ? 'bg-[#222946] text-[#38bdf8] border border-[#313b61]'
+                    : 'text-[#8d9ab8] border border-transparent hover:bg-[#1e2440] hover:text-[#cbd5e1]'
+                }`}
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  <Icon className="h-4 w-4 shrink-0 opacity-80" />
+                  <span className="truncate">{item.label}</span>
+                </span>
+                <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-mono font-medium bg-[#f59e0b]/12 text-[#fbbf24] border border-[#f59e0b]/30">
+                  Planned
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </nav>
 
       {/* Secondary academic report trigger & real MQTT mode summary */}

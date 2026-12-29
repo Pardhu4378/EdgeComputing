@@ -1,22 +1,72 @@
 import React, { useState } from 'react';
-import { X } from 'lucide-react';
+import { FileJson, FileSpreadsheet, X } from 'lucide-react';
 import {
   FailureRecoveryDiagram,
   HybridArchitectureDiagram,
   TestbedDiagram,
 } from './ArchitectureDiagrams';
+import { downloadTextFile, rowsToCsv } from '../engine/format';
+import type {
+  LiveSourceType,
+  LiveStreamMetrics,
+  NetworkMode,
+  PredictedFaultClass,
+  SessionLogEntry,
+} from '../engine/types';
 
 interface ReportModalProps {
   open: boolean;
   onClose: () => void;
+  sessionLog: SessionLogEntry[];
+  liveStats: LiveStreamMetrics;
+  isConnected: boolean;
+  sourceType: LiveSourceType;
+  networkMode: NetworkMode;
+  activeFault: PredictedFaultClass;
+  edgeQueueCount: number;
 }
 
 type ReportTab = 'chapters' | 'literature' | 'diagrams' | 'deploy' | 'viva';
 
-export const ReportModal: React.FC<ReportModalProps> = ({ open, onClose }) => {
+export const ReportModal: React.FC<ReportModalProps> = ({
+  open,
+  onClose,
+  sessionLog,
+  liveStats,
+  isConnected,
+  sourceType,
+  networkMode,
+  activeFault,
+  edgeQueueCount,
+}) => {
   const [tab, setTab] = useState<ReportTab>('chapters');
 
   if (!open) return null;
+
+  const handleDownloadCsv = () => {
+    if (sessionLog.length === 0) return;
+    downloadTextFile(
+      'edge_pdm_session_report.csv',
+      rowsToCsv(sessionLog as unknown as Record<string, unknown>[]),
+      'text/csv'
+    );
+  };
+
+  const handleDownloadJson = () => {
+    const payload = {
+      generated_at: new Date().toISOString(),
+      source_type: sourceType,
+      network_mode: networkMode,
+      summary: liveStats,
+      session_log_count: sessionLog.length,
+      session_log: sessionLog,
+    };
+    downloadTextFile(
+      'edge_pdm_session_report.json',
+      JSON.stringify(payload, null, 2),
+      'application/json'
+    );
+  };
 
   return (
     <div
@@ -27,23 +77,42 @@ export const ReportModal: React.FC<ReportModalProps> = ({ open, onClose }) => {
     >
       <div className="flex h-[90vh] w-full max-w-5xl flex-col rounded-xl border border-[#313b61] bg-[#1a1f36] overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between gap-4 border-b border-[#313b61] bg-[#161a2e] px-5 py-4 shrink-0">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#313b61] bg-[#161a2e] px-5 py-4 shrink-0">
           <div className="min-w-0">
             <h2 className="text-[16px] sm:text-[18px] font-bold text-[#f8fafc] truncate">
-              Review-1 Academic Technical Report &amp; Viva Guide
+              Review-1 Academic Technical Report &amp; Live Session Export
             </h2>
             <p className="text-[12px] text-[#9aa6c4] truncate">
-              Edge-Based Intelligent Predictive Maintenance System for Electric Motors Using Vibration Analysis
+              {sessionLog.length.toLocaleString()} live windows recorded · Source: {sourceType} · Network: {networkMode}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close report"
-            className="rounded-md border border-[#313b61] bg-[#222946] p-2 text-[#cbd5e1] hover:text-white transition-colors shrink-0 cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={sessionLog.length === 0}
+              onClick={handleDownloadCsv}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#313b61] bg-[#222946] px-3 py-2 text-[12px] font-medium text-[#e8edf5] disabled:opacity-40 hover:border-[#38bdf8] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 text-[#38bdf8]" />
+              Session CSV
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadJson}
+              className="inline-flex items-center gap-1.5 rounded-md border border-[#313b61] bg-[#222946] px-3 py-2 text-[12px] font-medium text-[#e8edf5] hover:border-[#38bdf8] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <FileJson className="h-3.5 w-3.5 text-[#34d399]" />
+              Session JSON
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close report"
+              className="rounded-md border border-[#313b61] bg-[#222946] p-2 text-[#cbd5e1] hover:text-white transition-colors shrink-0 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Tabs */}
@@ -257,7 +326,13 @@ export const ReportModal: React.FC<ReportModalProps> = ({ open, onClose }) => {
                 <h3 className="text-[15px] font-semibold text-[#f1f5f9] mb-2">
                   1. Hybrid Edge-to-Cloud Architecture
                 </h3>
-                <HybridArchitectureDiagram />
+                <HybridArchitectureDiagram
+                  isConnected={isConnected}
+                  sourceType={sourceType}
+                  networkMode={networkMode}
+                  activeFault={activeFault}
+                  edgeQueueCount={edgeQueueCount}
+                />
               </div>
               <div>
                 <h3 className="text-[15px] font-semibold text-[#f1f5f9] mb-2">

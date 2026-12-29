@@ -1,14 +1,20 @@
 import React, { useState } from 'react';
-import { Plug, Send, Trash2, Unplug } from 'lucide-react';
+import { Plug, Send, Trash2, Unplug, Wifi, WifiOff } from 'lucide-react';
 import type {
-  ClassificationResult,
   ExtractedFeatures,
+  LiveClassificationResult,
+  LiveSourceType,
+  LiveStreamMetrics,
   MqttMessageRecord,
+  NetworkMode,
 } from '../engine/types';
 
 interface MqttBridgeSectionProps {
   features: ExtractedFeatures;
-  classification: ClassificationResult;
+  liveClassification: LiveClassificationResult;
+  sourceType: LiveSourceType;
+  networkMode: NetworkMode;
+  liveStats: LiveStreamMetrics;
   connected: boolean;
   mode: 'simulated' | 'broker';
   brokerHost: string;
@@ -24,6 +30,7 @@ interface MqttBridgeSectionProps {
     topic: string;
     qos: 0 | 1 | 2;
   }) => void;
+  onSetNetworkMode: (mode: NetworkMode) => void;
   onConnect: () => void;
   onDisconnect: () => void;
   onPublish: (payload: Record<string, unknown>) => void;
@@ -32,7 +39,10 @@ interface MqttBridgeSectionProps {
 
 export const MqttBridgeSection: React.FC<MqttBridgeSectionProps> = ({
   features,
-  classification,
+  liveClassification,
+  sourceType,
+  networkMode,
+  liveStats,
   connected,
   mode,
   brokerHost,
@@ -42,6 +52,7 @@ export const MqttBridgeSection: React.FC<MqttBridgeSectionProps> = ({
   messages,
   offlineQueue,
   onUpdateSettings,
+  onSetNetworkMode,
   onConnect,
   onDisconnect,
   onPublish,
@@ -50,26 +61,35 @@ export const MqttBridgeSection: React.FC<MqttBridgeSectionProps> = ({
   const [subFilter, setSubFilter] = useState<string>(topic);
 
   const handlePublishCurrent = () => {
-    const payload = {
+    const rawBytes = features.sampleCount * 2;
+    const base: Record<string, unknown> = {
       timestamp: new Date().toISOString(),
+      source: sourceType,
+      window_id: liveStats.windowsProcessed + 1,
       node_id: 'edge-motor-01',
-      mode: connected ? mode : 'offline-queued',
-      condition: classification.predicted,
-      severity: classification.severityLevel,
       sampling_rate_hz: features.samplingRate,
-      rms_g: Number(features.timeDomain.rms.toFixed(4)),
-      kurtosis_pearson: Number(features.timeDomain.pearsonKurtosis.toFixed(3)),
-      kurtosis_excess: Number(features.timeDomain.excessKurtosis.toFixed(3)),
+      raw_bytes: rawBytes,
+      edge_latency_ms: Number(liveClassification.edgeLatencyMs.toFixed(3)),
+      predicted_class: liveClassification.predicted,
+      severity: liveClassification.severityLevel,
+      network_mode: networkMode,
+      rms: Number(features.timeDomain.rms.toFixed(4)),
+      variance: Number(features.timeDomain.variance.toFixed(5)),
+      peak: Number(features.timeDomain.peakAbs.toFixed(4)),
+      kurtosis: Number(features.timeDomain.pearsonKurtosis.toFixed(3)),
       crest_factor: Number(features.timeDomain.crestFactor.toFixed(3)),
       dominant_freq_hz: Number(features.frequencyDomain.dominantFreq.toFixed(1)),
-      spectral_centroid_hz: Number(features.frequencyDomain.spectralCentroid.toFixed(1)),
-      edge_latency_ms: Number(classification.edgeLatencyMs.toFixed(3)),
     };
-    onPublish(payload);
+    const prelim = new TextEncoder().encode(JSON.stringify({ ...base, edge_bytes: 0 })).length;
+    base.edge_bytes = prelim;
+    base.edge_bytes = new TextEncoder().encode(JSON.stringify(base)).length;
+    onPublish(base);
   };
 
   const filteredMessages = messages.filter((m) =>
-    !subFilter.trim() ? true : m.topic.toLowerCase().includes(subFilter.toLowerCase()) || subFilter === '#'
+    !subFilter.trim() || subFilter === '#'
+      ? true
+      : m.topic.toLowerCase().includes(subFilter.toLowerCase())
   );
 
   return (
@@ -78,12 +98,36 @@ export const MqttBridgeSection: React.FC<MqttBridgeSectionProps> = ({
         <section className="xl:col-span-4 rounded-lg border border-[#313b61] bg-[#222946] p-5 space-y-4">
           <div>
             <h2 className="text-[16px] font-semibold text-[#f1f5f9]">
-              MQTT Telemetry Bridge
+              Live MQTT Telemetry Bridge
             </h2>
             <p className="text-[12.5px] text-[#9aa6c4] mt-0.5">
-              Demonstrates compact JSON publish/subscribe messaging with automatic offline queueing.
+              Streams real serialized JSON payloads generated from every processed vibration window.
             </p>
           </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              onSetNetworkMode(networkMode === 'disconnected' ? 'connected' : 'disconnected')
+            }
+            className={`w-full inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-md border text-[12.5px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+              networkMode === 'disconnected'
+                ? 'border-[#10b981]/50 bg-[#10b981]/15 text-[#34d399] hover:bg-[#10b981]/25'
+                : 'border-[#f43f5e]/50 bg-[#f43f5e]/15 text-[#fda4af] hover:bg-[#f43f5e]/25'
+            }`}
+          >
+            {networkMode === 'disconnected' ? (
+              <>
+                <Wifi className="h-4 w-4" />
+                Restore Network &amp; Flush Queue ({offlineQueue.length})
+              </>
+            ) : (
+              <>
+                <WifiOff className="h-4 w-4" />
+                Simulate Network Disconnect
+              </>
+            )}
+          </button>
 
           <div className="space-y-3">
             <div>
@@ -104,7 +148,7 @@ export const MqttBridgeSection: React.FC<MqttBridgeSectionProps> = ({
                 }
                 className="w-full rounded-md border border-[#313b61] bg-[#131728] px-3 py-2 text-[13px] text-[#f1f5f9]"
               >
-                <option value="simulated">Simulated Local Broker (No External Hardware)</option>
+                <option value="simulated">Simulated Local Broker (Live Browser Stream)</option>
                 <option value="broker">External Mosquitto Broker (via Python Kit)</option>
               </select>
             </div>
@@ -221,22 +265,34 @@ export const MqttBridgeSection: React.FC<MqttBridgeSectionProps> = ({
               className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-md border border-[#313b61] bg-[#283052] text-[#f1f5f9] text-[13px] font-semibold hover:border-[#38bdf8] transition-colors whitespace-nowrap cursor-pointer"
             >
               <Send className="h-4 w-4 text-[#38bdf8]" />
-              Publish Features
+              Publish Now
             </button>
           </div>
 
           <div className="border-t border-[#313b61] pt-3 space-y-1.5 text-[12px] font-mono tabular-nums text-[#9aa6c4]">
             <div className="flex justify-between">
-              <span>Status</span>
-              <span className={connected ? 'text-[#34d399]' : 'text-[#fbbf24]'}>
-                {connected ? (mode === 'simulated' ? 'Simulated Active' : 'Connected') : 'Disconnected (Buffering)'}
+              <span>Network mode</span>
+              <span
+                className={
+                  networkMode === 'connected'
+                    ? 'text-[#34d399]'
+                    : networkMode === 'limited'
+                    ? 'text-[#fbbf24]'
+                    : 'text-[#fb7185]'
+                }
+              >
+                {networkMode}
               </span>
             </div>
             <div className="flex justify-between">
-              <span>Offline queue</span>
+              <span>Offline Edge queue</span>
               <span className={offlineQueue.length > 0 ? 'text-[#fbbf24]' : 'text-[#f1f5f9]'}>
                 {offlineQueue.length} pending
               </span>
+            </div>
+            <div className="flex justify-between">
+              <span>Live windows streamed</span>
+              <span className="text-[#38bdf8]">{liveStats.windowsProcessed}</span>
             </div>
           </div>
         </section>
@@ -245,10 +301,11 @@ export const MqttBridgeSection: React.FC<MqttBridgeSectionProps> = ({
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
               <h3 className="text-[15.5px] font-semibold text-[#f1f5f9]">
-                Subscriber Feed ({filteredMessages.length} messages)
+                Live Subscriber Payload Feed ({filteredMessages.length} packets)
               </h3>
               <p className="text-[12px] text-[#9aa6c4] mt-0.5">
-                Inspect serialized JSON payloads, byte sizes, and simulated delivery timestamps.
+                Actual live JSON payloads produced from processed vibration windows (real byte counts
+                and computed features).
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -271,14 +328,22 @@ export const MqttBridgeSection: React.FC<MqttBridgeSectionProps> = ({
             </div>
           </div>
 
+          {networkMode === 'disconnected' && offlineQueue.length > 0 && (
+            <div className="rounded-md border border-[#f59e0b]/40 bg-[#f59e0b]/10 p-3 text-[12px] text-[#fde68a]">
+              Cloud updates paused while network is disconnected. {offlineQueue.length} live
+              telemetry packet{offlineQueue.length === 1 ? '' : 's'} queued on the Edge node and
+              will flush automatically when reconnected.
+            </div>
+          )}
+
           {filteredMessages.length === 0 ? (
             <div className="rounded-md border border-dashed border-[#313b61] bg-[#131728] p-10 text-center text-[13px] text-[#9aa6c4]">
-              No MQTT messages match the current topic filter. Click Publish Features to emit a
-              compact JSON telemetry record.
+              No MQTT packets match the current filter yet. Start the live stream or click Publish
+              Now to inspect real JSON payloads.
             </div>
           ) : (
-            <div className="space-y-3 max-h-[430px] overflow-y-auto pr-1">
-              {filteredMessages.map((msg) => (
+            <div className="space-y-3 max-h-[480px] overflow-y-auto pr-1">
+              {filteredMessages.slice(0, 25).map((msg) => (
                 <div
                   key={msg.id}
                   className="rounded-md border border-[#313b61] bg-[#131728] p-3.5 space-y-2"
